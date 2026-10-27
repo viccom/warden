@@ -113,6 +113,8 @@ pub async fn create(
         seen.insert(name);
     }
     config::validate_service(&svc, &mut seen).map_err(WardenError::Config)?;
+    // 值疑似带 TOML 语法引号 → 告警不拒绝,随响应透出供前端提示
+    let warns = config::env_value_warnings(&svc.environment, &format!("service '{}'", svc.name));
     let mut file = ConfigFile::load_or_create(&st.effective_config_path())?;
     file.append_service(&svc)?;
     file.save()?;
@@ -122,7 +124,9 @@ pub async fn create(
         svc.name,
         st.effective_config_path().display()
     );
-    Ok(Json(json!({ "status": "created", "name": svc.name })))
+    Ok(Json(
+        json!({ "status": "created", "name": svc.name, "warnings": warns }),
+    ))
 }
 
 /// 更新服务配置:任意状态可改(运行中允许保存:进程状态保留,新配置下次
@@ -141,6 +145,8 @@ pub async fn update(
     }
     let mut seen = HashSet::new();
     config::validate_service(&svc, &mut seen).map_err(WardenError::Config)?;
+    // 值疑似带 TOML 语法引号 → 告警不拒绝,随响应透出供前端提示
+    let warns = config::env_value_warnings(&svc.environment, &format!("service '{}'", svc.name));
     let _edit = lock(&st.config_edit_lock);
     let mut file = ConfigFile::load_or_create(&st.effective_config_path())?;
     file.replace_service(&svc)?;
@@ -151,7 +157,9 @@ pub async fn update(
         name,
         st.effective_config_path().display()
     );
-    Ok(Json(json!({ "status": "updated", "name": name })))
+    Ok(Json(
+        json!({ "status": "updated", "name": name, "warnings": warns }),
+    ))
 }
 
 /// 删除服务:仅 Stopped/Failed 可删(运行中返回 InvalidState)。

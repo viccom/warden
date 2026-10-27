@@ -1333,6 +1333,14 @@ function submitForm() {
     const i = line.indexOf('=');
     if (i > 0) cfg.environment[line.slice(0, i).trim()] = line.slice(i + 1).trim();
   }
+  // 表单契约是裸值:值整体被引号包裹几乎必是「把 TOML 引号写进了值」的笔误
+  // (值会原样透传给子进程,拼路径即非法),提交前拦下并指出具体 key。
+  for (const [k, v] of Object.entries(cfg.environment)) {
+    if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) {
+      el('formErr').textContent = '环境变量的值不需要引号:' + k + ' 的值以引号开头/结尾,请去掉引号后重试';
+      return;
+    }
+  }
   const method = editingName ? 'PUT' : 'POST';
   const url = editingName ? '/api/v1/services/' + enc(editingName) : '/api/v1/services';
   fetch(url, { method, headers: Object.assign({'Content-Type': 'application/json'}, authHeaders()), body: JSON.stringify(cfg) })
@@ -1341,6 +1349,8 @@ function submitForm() {
       if (!r.ok) throw new Error((body && body.message) || ('HTTP ' + r.status));
       closeForm();
       showToast((editingName ? '已更新:' : '已创建:') + name);
+      // 后端软校验告警(如值疑似带 TOML 引号):已保存成功,红字提示注意
+      if (Array.isArray(body.warnings) && body.warnings.length) showToast(body.warnings.join('; '), true);
       loadServices();
     })
     .catch(e => { el('formErr').textContent = '保存失败:' + e.message; });

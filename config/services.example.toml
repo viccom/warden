@@ -18,6 +18,8 @@ log_dir       = "./logs"                  # warden 自身日志目录(按日滚�
 # title        = "rs-iot 现场监护"        # 桌面版窗口/标题栏名称(可选;CLI 忽略)
 # alert_webhook = "http://127.0.0.1:9000/hook"  # 健康状态迁移告警(可选,POST JSON)
 # 全局环境变量:注入所有被监护进程(service 同名 key 覆盖全局)
+# 值是裸字符串:引号是 TOML 语法、不属于值(K = "\"v\"" 会把字面引号传给子进程);
+# 数字也写作字符串(PORT = "8080");不做 %VAR%/$VAR 展开
 # env = { RUST_LOG = "info", TZ = "Asia/Shanghai" }
 
 # ── 反向代理(reverse-proxy feature,默认编译进 release)─────────────────
@@ -75,7 +77,9 @@ graceful_timeout_secs = 10                # 优雅停止:发信号后等待秒�
 ui_url       = "http://127.0.0.1:8790"   # 管理入口(可选;点亮 UI「打开」按钮)
 config_file  = "rs-iot/config/config.toml" # 子进程配置文件(可选;点亮 UI「编辑」按钮)
 # output_encoding = "gbk"   # 子进程输出编码(gbk/cp936/utf-8;缺省 UTF-8,中文乱码时设 gbk)
-# environment = { RUST_LOG = "debug" }  # 本服务专属环境变量(覆盖 daemon env 同名项)
+# 本服务专属环境变量(覆盖 daemon env 同名项)。值是裸内容、逐字传递:
+# K = "\"data\"" 这类写法会把字面引号传给子进程(拼路径即非法),正确写 K = "data"
+# environment = { RUST_LOG = "debug" }
 # proxy = true                              # 允许经反代域名暴露(默认 false;需 [proxy] domain)
 # subdomain = "fs2"                         # 下级域名标签,约束 [a-z0-9]+;缺省 = name
 # ↑ auto 路由:rs-iot.example.com → http://127.0.0.1:8790(本服务 ui_url),

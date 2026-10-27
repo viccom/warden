@@ -451,6 +451,32 @@ pub fn validate_service(svc: &ServiceConfig, seen: &mut HashSet<String>) -> Resu
     Ok(())
 }
 
+/// 检查环境变量值是否疑似把 TOML 语法引号误写进了值——如配置写
+/// `KEY = "\"data\""` 时值的实际内容是 `"data"`(含字面引号),子进程
+/// 拿去拼路径/参数会产生非法路径(Windows 直接报语法不正确)。
+///
+/// 仅告警不拒绝:值含引号并非语法非法,极端场景(密码等)可能合法;
+/// 但「以引号字符开头且结尾」几乎必是配置笔误。按键序遍历保证告警
+/// 顺序确定(HashMap 迭代序随机,便于日志对照与测试断言)。
+pub fn env_value_warnings(env: &HashMap<String, String>, owner: &str) -> Vec<String> {
+    let mut keys: Vec<&String> = env.keys().collect();
+    keys.sort();
+    keys.into_iter()
+        .filter_map(|k| {
+            let v = &env[k];
+            let wrapped = v.len() >= 2
+                && ((v.starts_with('"') && v.ends_with('"'))
+                    || (v.starts_with('\'') && v.ends_with('\'')));
+            wrapped.then(|| {
+                format!(
+                    "{owner} 环境变量 {k} 的值以引号开头/结尾:{v}\
+                     ——引号是 TOML 语法、不属于值本身,请确认是否误写(值应为裸内容,如 data 而非 \"data\")"
+                )
+            })
+        })
+        .collect()
+}
+
 impl Config {
     /// 解析 toml 字符串 + 规范化 + 校验(坏项跳过并 warn,不致命)。
     pub fn parse(s: &str) -> Result<Self, WardenError> {
@@ -465,9 +491,19 @@ impl Config {
         let original = std::mem::take(&mut self.services);
         for svc in original {
             match validate_service(&svc, &mut seen) {
-                Ok(()) => self.services.push(svc),
+                Ok(()) => {
+                    for w in
+                        env_value_warnings(&svc.environment, &format!("service '{}'", svc.name))
+                    {
+                        tracing::warn!("[config] {w}");
+                    }
+                    self.services.push(svc);
+                }
                 Err(e) => tracing::warn!("[config] 跳过无效服务项:{e}"),
             }
+        }
+        for w in env_value_warnings(&self.daemon.env, "[daemon] env") {
+            tracing::warn!("[config] {w}");
         }
         for e in validate_config(self) {
             tracing::warn!("[config] [proxy] {e}");
@@ -613,6 +649,57 @@ command = "/bin/true"
         let cfg = Config::parse(toml).unwrap();
         assert_eq!(cfg.services.len(), 1);
         assert_eq!(cfg.services[0].name, "c");
+    }
+
+    #[test]
+    fn env_quoted_value_warns_but_keeps_service() {
+        // 值里误写 TOML 语法引号(实际值 = "data",含字面引号):
+        // 只告警不跳过——服务仍应存活,告警文案应指向具体 key。
+        let toml = r#"
+[[service]]
+name = "a"
+command = "/bin/true"
+environment = { K = "\"data\"" }
+"#;
+        let cfg = Config::parse(toml).unwrap();
+        assert_eq!(cfg.services.len(), 1, "引号值是告警项,不应整项跳过");
+        let warns = env_value_warnings(&cfg.services[0].environment, "service 'a'");
+        assert!(
+            warns.iter().any(|w| w.contains('K') && w.contains("data")),
+            "{warns:?}"
+        );
+    }
+
+    #[test]
+    fn env_value_warnings_detects_and_no_false_positives() {
+        let mk = |v: &str| HashMap::from([("K".to_string(), v.to_string())]);
+        // 双引号/单引号包裹整值 → 命中
+        assert_eq!(env_value_warnings(&mk("\"data\""), "t").len(), 1);
+        assert_eq!(env_value_warnings(&mk("'data'"), "t").len(), 1);
+        // 裸值 / 单侧引号 / 单个引号字符 / 中文值 → 不误报
+        assert!(env_value_warnings(&mk("data"), "t").is_empty());
+        assert!(env_value_warnings(&mk("a\"b"), "t").is_empty());
+        assert!(env_value_warnings(&mk("\""), "t").is_empty());
+        assert!(env_value_warnings(&mk("路径值"), "t").is_empty());
+        // 告警文案含 owner 与 key,便于定位
+        let warns = env_value_warnings(&mk("\"v\""), "service 'x'");
+        assert!(
+            warns[0].contains("service 'x'") && warns[0].contains('K'),
+            "{}",
+            warns[0]
+        );
+    }
+
+    #[test]
+    fn daemon_env_quoted_value_warns() {
+        let env = HashMap::from([("TZ".to_string(), "\"Shanghai\"".to_string())]);
+        let warns = env_value_warnings(&env, "[daemon] env");
+        assert!(
+            warns
+                .iter()
+                .any(|w| w.contains("[daemon] env") && w.contains("TZ")),
+            "{warns:?}"
+        );
     }
 
     #[test]

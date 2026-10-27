@@ -121,6 +121,19 @@ warden 启动时把进程工作目录锚定到**配置基准目录**:配置文�
 配置文件是 TOML,**是服务定义的唯一数据源**:API 的增删改会写回该文件(toml_edit 保注释、原子写),
 重启后原样恢复。手改文件后调用 `POST /api/v1/config/reload` 热重载即可,无需重启 daemon。
 
+**语法错误的分级**(排障先分清是哪一级):
+
+- **TOML 语法错**(如值缺引号 `KEY = debug`、数字未加引号 `PORT = 8080` 与 string 类型不符)→
+  **整个文件解析失败**,daemon 直接拒绝启动/报配置加载失败——不是"跳过坏服务项";
+- **单项语义错**(name 含禁用字符、group 含 `/` 等)→ 仅跳过该条 + warn,其余服务正常加载。
+
+**环境变量的值是"裸内容"**:`env` / `environment` 的值按 TOML 字符串解析后**逐字**传给子进程——
+引号是 TOML 语法、不属于值本身。写成 `K = "\"data\""` 会让子进程拿到带字面引号的 `"data"`
+(拼路径直接非法);正确写法是 `K = "data"`。数字也写作字符串:`PORT = "8080"`。
+warden **不做任何变量展开**(`%VAR%` / `$VAR` 原样传递,Windows 的 `%VAR%` 只在 cmd.exe
+命令行里展开);需要展开的由被监护程序自行支持。Web UI 表单的「环境变量」文本框每行
+`KEY=VAL`,`=` 后原样填写、不要加引号;值整体被引号包裹时保存会被拦截提示。
+
 ### 2.1 `[daemon]` 段(warden 自身)
 
 | 字段 | 类型 | 缺省 | 说明 |
@@ -130,7 +143,7 @@ warden 启动时把进程工作目录锚定到**配置基准目录**:配置文�
 | `data_dir` | string | `./data` | 被监护进程日志落盘根(`<data_dir>/logs/<服务名>/<日期>.log`);置空串 = 不落盘(仅内存) |
 | `log_dir` | string | `./logs` | warden 自身日志目录(按日滚动 `warden.log.<YYYY-MM-DD>`) |
 | `alert_webhook` | string? | 无 | 健康状态迁移告警 POST 目标 |
-| `env` | table | `{}` | 全局环境变量,注入**所有**被监护进程(服务的 `environment` 同名覆盖) |
+| `env` | table | `{}` | 全局环境变量,注入**所有**被监护进程(服务的 `environment` 同名覆盖)。值是裸字符串,不加 TOML 引号以外的引号;不展开 `%VAR%`/`$VAR`(见本节开头) |
 | `title` | string? | 无 | 桌面版窗口标题;CLI 忽略 |
 
 ### 2.2 `[[service]]` 段(每个被监护进程一段)
@@ -143,7 +156,7 @@ warden 启动时把进程工作目录锚定到**配置基准目录**:配置文�
 | `display_name` | string | `""` | 展示名(TUI/Web/桌面卡片) |
 | `description` | string | `""` | 一句话描述 |
 | `working_dir` | string? | 继承 | 子进程工作目录 |
-| `environment` | table | `{}` | 本服务专属环境变量(覆盖 `[daemon] env`) |
+| `environment` | table | `{}` | 本服务专属环境变量(覆盖 `[daemon] env`)。值是裸字符串(引号属 TOML 语法);warden 不展开 `%VAR%`/`$VAR`(见 §2 开头说明) |
 | `auto_start` | bool | `false` | daemon 启动时自动拉起(唯一的重启恢复源) |
 | `auto_restart` | bool | `false` | 崩溃后是否自动重启;`false` 时**强制**退化为 `never` |
 | `restart` | table | 见 2.3 | 重启退避策略 + 退出模式 |
@@ -441,7 +454,8 @@ curl -s -X POST $B/services -H 'Content-Type: application/json' -d '{
   "auto_start":true,"auto_restart":true,"group":"core","priority":10,
   "health":{"type":"tcp","host":"127.0.0.1","port":9000}
 }' | jq -c .
-# {"name":"my-app","status":"created"}   注意:只写文件 + 注册,不启动 → 再调 /start
+# {"name":"my-app","status":"created","warnings":[]}   注意:只写文件 + 注册,不启动 → 再调 /start
+# warnings:软校验告警(如环境变量值疑似带 TOML 引号),非空时按提示核查;空数组 = 无告警
 ```
 
 **5.5 修改服务**(先 GET 原配置 → 改字段 → PUT 全量)
@@ -535,6 +549,8 @@ kill -TERM <warden_pid>      # Linux;Windows 服务模式: sc stop warden;前台
 | API 返 401 | `auth_token` 已配置但请求没带/带错 | 加 `Authorization: Bearer <token>`;401 是纯文本不是 JSON |
 | 反代访问返 421 | Host 未命中任何路由(域名/子域拼写不符) | `GET /api/v1/proxy` 看 `routes`;auto 路由要求目标服务 `proxy = true` 且有 `ui_url` |
 | 反代访问返 503 / 502 | 目标服务未运行 / 服务未配 `ui_url` | 启动服务;或在 `[[service]]` 补 `ui_url` |
+| 被监护程序报路径含引号(如 `open D:\...\"data"\...: 文件名、目录名或卷标语法不正确`) | 环境变量值把 TOML 语法引号误写进了值(如 `K = "\"data\""`,子进程拿到带字面引号的 `"data"`) | 值写裸内容:`K = "data"`;Web UI 表单等号后原样填、不加引号。warden 对此有启动/保存告警 |
+| 手改配置文件后,在 Web UI 里编辑保存,文件内容"变回"改动前 | daemon 以内存配置为准,手改未 reload;UI 表单从内存回填,保存即把旧值写回文件 | 手改后立即 `POST /api/v1/config/reload`;或改走 UI 编辑(见 §8 禁忌 1) |
 
 ### 6.3 warden 自身日志
 

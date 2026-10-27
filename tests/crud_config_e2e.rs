@@ -257,6 +257,69 @@ async fn crud_allows_update_while_running_but_not_delete() {
     let _ = std::fs::remove_dir_all(std::path::Path::new(&cfg_path).parent().unwrap());
 }
 
+/// 环境变量值疑似带 TOML 语法引号:软校验——create/update 仍 200 落盘
+/// (值原样保留,不剥离不篡改),但响应透出 warnings 指向具体 key;
+/// 正常值响应 warnings 为空。
+#[tokio::test]
+async fn crud_env_quoted_value_warns_not_rejects() {
+    let (state, _data_dir, cfg_path) = setup("envwarn");
+
+    // create:值以引号包裹(模拟把 TOML 引号误写进值)→ 200 + warnings 非空
+    let body = serde_json::json!({
+        "name": "quoted-env",
+        "command": "x",
+        "environment": { "CC_SWITCH_DATA_DIR": "\"data\"" },
+    });
+    let r = hit(&state, "POST", "/api/v1/services", Some(body)).await;
+    assert_eq!(r.status(), 200, "引号值是告警项,不应拒绝创建");
+    {
+        use axum::body::to_bytes;
+        let b: serde_json::Value =
+            serde_json::from_slice(&to_bytes(r.into_body(), usize::MAX).await.unwrap()).unwrap();
+        let warns = b["warnings"].as_array().unwrap();
+        assert!(
+            warns
+                .iter()
+                .any(|w| w.as_str().unwrap_or("").contains("CC_SWITCH_DATA_DIR")),
+            "warnings 应指向具体 key:{b}"
+        );
+    }
+    // 值原样落盘(软校验只提示,不改数据)
+    let cfg = read_cfg(&cfg_path);
+    let svc = cfg
+        .services
+        .iter()
+        .find(|s| s.name == "quoted-env")
+        .unwrap();
+    assert_eq!(
+        svc.environment
+            .get("CC_SWITCH_DATA_DIR")
+            .map(String::as_str),
+        Some("\"data\"")
+    );
+
+    // update:改成正常裸值 → 200 + warnings 为空
+    let up = serde_json::json!({
+        "name": "quoted-env",
+        "command": "x",
+        "environment": { "CC_SWITCH_DATA_DIR": "data" },
+    });
+    let r = hit(&state, "PUT", "/api/v1/services/quoted-env", Some(up)).await;
+    assert_eq!(r.status(), 200);
+    {
+        use axum::body::to_bytes;
+        let b: serde_json::Value =
+            serde_json::from_slice(&to_bytes(r.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(
+            b["warnings"].as_array().map(Vec::len),
+            Some(0),
+            "正常值无告警:{b}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(std::path::Path::new(&cfg_path).parent().unwrap());
+}
+
 /// group/priority/ui_url/config_file 经 CRUD 写入 → 状态快照透出 → 文件重建后不丢。
 #[tokio::test]
 async fn crud_group_priority_roundtrip() {

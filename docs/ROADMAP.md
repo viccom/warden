@@ -2,7 +2,7 @@
 
 > **跨会话接续入口**:新会话先读本文件的「当前进度」,再按需查 [`DESIGN.md`](./DESIGN.md) 对应章节,然后从下一个 `[ ]` 步骤继续。每完成一步把 `[ ]` 改 `[x]` 并更新「最后更新」日期,必要时写「变更日志」。
 
-- **最后更新**:2026-10-07
+- **最后更新**:2026-10-13
 - **当前阶段**:Phase 6 反向代理 P0–P6 全完成(P6 证书编排器 2026-10-07 落地);2026-10-06 metrics FD/内存泄漏根治(v0.3.3)。测试双形态全绿 + fmt/clippy 双形态 clean
 - **下一步**:桌面版 P2(metrics 图表/系统通知/自动发现)或自升级(取舍讨论见 RESEARCH-SELF-UPDATE.md)或 Phase 2 剩余(systemd enable/linger 实测)
 
@@ -112,6 +112,8 @@
 ---
 
 ## 变更日志
+
+- **2026-10-13(环境变量值引号误写防护:软校验 + 文档补漏)**:用户实战踩坑——TOML 语法引号误写进 environment 值(`K = "\"data\""` → 子进程拿到带字面引号的值,Windows 拼路径直接非法),叠加「手改文件未 reload、UI 保存把旧值写回」把问题掩盖了两轮。三层修复:① **后端软校验**:config.rs 新增 `env_value_warnings(env, owner)`(值以引号字符开头且结尾 → 告警;按键序保证确定性),接入 `Config::validate()`(服务 + `[daemon] env`,启动/reload 落 tracing warn);② **API 透出**:create/update 成功响应增 `warnings` 字段(告警不拒绝,值原样落盘);③ **前端拦截**:Web 表单提交前同规则检查,命中红字提示具体 key 并阻止提交(表单契约是裸值),保存成功后响应有 warnings 则 toast。文档:AGENT-GUIDE §2 开篇补「语法错误分级(整文件致命 vs 单项跳过)」与「环境变量值是裸内容/不展开 %VAR%」、env/environment 字段行提示、§6.2 排障表 +2 行(路径含引号、手改未 reload 被 UI 覆盖);example.toml 两处注释补写法。测试:config 单测 +3(引号值不跳服务/直测双形态与无误报/daemon env)、crud_config_e2e +1(警告不拒绝 + 响应 warnings + 值原样落盘)。验证:ON 228 / OFF 149 全绿 + 双形态 fmt/clippy 零警告 + JS node --check。未覆盖:UI 视觉待浏览器确认(惯例);旧版已部署实例需升级后才获此防护。
 
 - **2026-10-07(证书编排审查二批:观察项 F7–F10 收尾 + 测试缺口)**:① **F7 写回失败分级**:cert_file 已配置时配置写回失败只降级为面板警告(任务成功、热重载照常——证书本就可用);冷启动(路径未配,写回是重启后 https 能起的前提)仍判失败。e2e +1(只读配置目录制造「读得进、写不出」,unix-only)。② **F8 下载防御**:download_stream 加 512MiB 字节上限(参数化,单测 +1 本地真 HTTP 超限中止);lego 安装改 tmp+rename 原子替换(中断不留半个坏二进制)。③ **F9 env_file 仅显式配置时回写**:缺省本就按配置目录动态解析,此前写回绝对路径会让部署目录整体迁移后指到旧位置(cold_start e2e 补「不含 env_file」断言)。④ **F10 落盘/监听路径漂移检测**:运行期改 cert_file 未重启时,续期面板原先误导性报「证书内容未变化」——现明示「已落盘 X 但 https 仍监听 Y,重启生效」(CertReloader 暴露 cert_path + CertMgr::watching_cert_path;e2e +1:改路径续期,断言新路径落盘 + https 仍服务旧证书)。⑤ 测试缺口:post_issue 400 ×3 e2e(坏 email/provider 字符/凭据键)、derive_domains 显式列表保序去重(防 `-d a -d a` 撞 LE 重复 SAN,单测)、/cert 端点族 401 断言(proxy_admin_e2e)。
 
