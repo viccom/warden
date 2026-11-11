@@ -564,6 +564,10 @@ kill -TERM <warden_pid>      # Linux;Windows 服务模式: sc stop warden;前台
 - **`auth_token` 是最重要的开关**:默认只绑 `127.0.0.1`(本机可达)。一旦 `api_bind` 改为 `0.0.0.0`/对外域名,
   必须设置强 token——**API 等价于任意进程启停能力**(能以任意命令 spawn 进程)。
 - token 明文存放于 TOML:配置文件权限收紧(`chmod 600 config/services.toml`);勿提交进版本库。
+  **2026-11-11 起 daemon 自行保证**:配置文件(含 daemon token 与各服务凭据)的 CRUD 写回一律以
+  `0600` 落盘(unix;Windows 无 mode 概念)。此前写回走「临时文件 + rename」换 inode,
+  原权限丢失、新文件按 umask 落成 `0664`,每次 CRUD 都会把权限打回去——现已修复,
+  无需再手工 `chmod`;**旧版本部署升级后建议手工确认一次**(`stat -c '%a' ~/.config/warden/services.toml`)。
 - Web UI 页面本身在白名单(未鉴权可打开),但页面内所有操作都需要 token(浏览器里粘贴填写)。
 - `alert_webhook` 只发不收,注意目标端鉴权;URL 里不要内嵌凭据(会出现在配置文件中)。
 - 反代只做 Host 分流,不做 WAF/限流;对外暴露时应在更外层(nginx/OpenResty 等)终止 TLS 与限流。

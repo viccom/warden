@@ -7,6 +7,9 @@
 # CLI 发行包产物(scripts/package-cli-dist.sh 生成)
 /dist
 
+# 二进制备份目录(带版本/日期标识,不入库——全局规范)
+/bin-backup
+
 # 桌面版(Tauri)前端构建产物与依赖
 /desktop/node_modules
 /desktop/dist

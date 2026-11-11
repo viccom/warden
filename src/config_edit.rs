@@ -362,12 +362,20 @@ fn svc_to_table(svc: &ServiceConfig) -> Table {
 /// 原子写:临时文件 + rename。std::fs::rename 在 Windows 走
 /// MoveFileExW(REPLACE_EXISTING),可直接覆盖已存在目标;目标被其他程序
 /// 占用(编辑器/杀软句柄)时失败,错误带路径便于现场定位。
+///
+/// unix 下临时文件与落盘结果一律收敛 0600:主配置含 daemon token 与各服务
+/// 采集 token 明文,`fs::write` 按 umask 002 会落成 0664,rename 换 inode 后
+/// 原 mode 不保留——实测每次 CRUD 写回都会把权限打回 0664。与
+/// `proxy/certmgr.rs` 的 acme.env 同款处置(0600 + 回归测试)。
 fn atomic_write(path: &Path, content: &str) -> WResult<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("toml.tmp");
-    std::fs::write(&tmp, content)?;
+    write_private(&tmp, content)?;
+    // 既存 tmp(上次崩溃残留)可能带宽权限,rename 前先收敛,避免密文以
+    // 0644 短暂暴露在磁盘上。
+    set_private_mode(&tmp)?;
     if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(WardenError::Config(format!(
@@ -375,6 +383,44 @@ fn atomic_write(path: &Path, content: &str) -> WResult<()> {
             path.display()
         )));
     }
+    // 兜底:平台差异下 rename 可能保留目标原 mode,统一再收敛一次。
+    set_private_mode(path)?;
+    Ok(())
+}
+
+/// 写文件且仅属主可读写(unix 0600;Windows 无 mode 概念,尽力写入)。
+/// 用 `OpenOptionsExt::mode` 在**创建**时就定权限,避免明文先以宽权限落盘
+/// 再 chmod 的时间窗。
+#[cfg(unix)]
+fn write_private(path: &Path, content: &str) -> WResult<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)
+        .and_then(|mut f| f.write_all(content.as_bytes()))
+        .map_err(|e| WardenError::Config(format!("写入 {} 失败:{e}", path.display())))
+}
+
+#[cfg(not(unix))]
+fn write_private(path: &Path, content: &str) -> WResult<()> {
+    std::fs::write(path, content)
+        .map_err(|e| WardenError::Config(format!("写入 {} 失败:{e}", path.display())))
+}
+
+/// 把文件权限收敛为 0600(unix);Windows 无对应语义,直接成功。
+#[cfg(unix)]
+fn set_private_mode(path: &Path) -> WResult<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+        .map_err(|e| WardenError::Config(format!("设置 {} 权限 0600 失败:{e}", path.display())))
+}
+
+#[cfg(not(unix))]
+fn set_private_mode(_path: &Path) -> WResult<()> {
     Ok(())
 }
 
@@ -723,6 +769,50 @@ mod tests {
             .proxy
             .unwrap();
         assert!(p.domain.is_none(), "空串应删除 domain 键");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 意图:CRUD 写回后主配置文件权限须收敛为 0600——主配置含 daemon token
+    /// 与各服务采集 token 明文;原子写走 rename 换 inode,原 0600 会被打回
+    /// umask 默认的 0664(2026-11-11 实测,修复前)。
+    #[cfg(unix)]
+    #[test]
+    fn save_converges_config_file_mode_to_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmpdir("perm");
+        let path = dir.join("services.toml");
+        // 预置宽权限文件(模拟手工 touch / 上次写回被打回 0644、0664)
+        std::fs::write(&path, "[daemon]\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+
+        let mut f = ConfigFile::load(&path).unwrap();
+        let mut s = svc("a", "ping");
+        s.priority = 3;
+        f.append_service(&s).unwrap();
+        f.save().unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "写回后主配置须为 0600(实得 {mode:o})");
+        assert!(
+            !path.with_extension("toml.tmp").exists(),
+            "临时文件应被 rename 消耗"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 意图:首次创建(文件不存在)时也须直接落成 0600,不留宽权限窗口。
+    #[cfg(unix)]
+    #[test]
+    fn save_creates_config_file_with_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tmpdir("perm-new");
+        let path = dir.join("services.toml");
+        let mut f = ConfigFile::load_or_create(&path).unwrap();
+        f.append_service(&svc("a", "ping")).unwrap();
+        f.save().unwrap();
+
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "新建主配置须为 0600(实得 {mode:o})");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
