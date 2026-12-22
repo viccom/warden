@@ -22,6 +22,7 @@ warden 是一个 **Rust 进程监护管理工具**(supervisord / pm2 风格的 s
 | `error.rs` | `WardenError`(thiserror + `#[non_exhaustive]` + `impl IntoResponse`)+ `WResult<T>` |
 | `model.rs` | `ServiceConfig` / `ProcState` / `RestartPolicy` / `HealthCheck` / `ProcMetrics` |
 | `logs.rs` | `LogHub`(VecDeque 环缓冲 2000 + broadcast 256 + 按日轮转文件) |
+| `retention.rs` | 日志保留清理(按文件名日期删除过期轮转日志;`[daemon] log_retention_days`,0 = 关闭) |
 | `supervisor/` | 监护引擎:`mod`(Supervisor + ProcHandle + ServiceStatus + 有序启停)+ `proc`(状态机/backoff/spawn/wait)+ `metrics`(`ProcSampler`:Linux 直读 /proc 采样,非 Linux sysinfo 定向刷新)+ `procfs`(Linux /proc 最小读取层)+ `ports`(监听端口发现:netstat2 采集 + PID 子树过滤)+ `health`(TCP 探测 + webhook 告警)+ `signal`(优雅停止信号 + Job Object 进程树 + 隐藏 console) |
 | `service/` | OS 自注册:Windows(`sc.exe` + `define_windows_service` + SCM 控制 + UAC 提权)/ systemd(框架已写,未实测) |
 | `proxy/` | 反向代理(feature 门控):`mod`(引擎装配/SharedProxyConfig 热生效/路由级 metrics/启动与 drain)+ `router`(HostRouter:精确 > 通配单层 > auto=查 proxy=true 服务)+ `forward`(hyper-util 流式直传/WS 隧道/X-Forwarded-*/301/错误页 XSS 转义)+ `tls`(rustls TLS 终止 + 证书 mtime 30s 热重载 + 1h 到期检测告警 + 可选 renew_command 外部续期) |

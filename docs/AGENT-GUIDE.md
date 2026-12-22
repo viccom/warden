@@ -142,6 +142,7 @@ warden **不做任何变量展开**(`%VAR%` / `$VAR` 原样传递,Windows 的 `%
 | `auth_token` | string | `""` | 非空则启用 `Authorization: Bearer <token>` 鉴权;空 = 不鉴权 |
 | `data_dir` | string | `./data` | 被监护进程日志落盘根(`<data_dir>/logs/<服务名>/<日期>.log`);置空串 = 不落盘(仅内存) |
 | `log_dir` | string | `./logs` | warden 自身日志目录(按日滚动 `warden.log.<YYYY-MM-DD>`) |
+| `log_retention_days` | int | `0` | 日志保留天数:`0` = 不清理。启用后启动时与每 6 小时删除文件名日期不晚于「今天 − N 天」的轮转日志(保留最近 N 天;仅匹配 `<data_dir>/logs/<服务>/<YYYY-MM-DD>.log`、`<log_dir>/warden.log.<日期>`、`<log_dir>/proxy-access.log.<日期>`)。未带日期或命名不符的文件永不删除,最近 24 小时内修改过的文件跳过;最小 `2`(配 `1` 按 2 执行并告警)。**改动需重启 daemon 生效(同其他 `[daemon]` 启动期字段,`config/reload` 不重读本段)** |
 | `alert_webhook` | string? | 无 | 健康状态迁移告警 POST 目标 |
 | `env` | table | `{}` | 全局环境变量,注入**所有**被监护进程(服务的 `environment` 同名覆盖)。值是裸字符串,不加 TOML 引号以外的引号;不展开 `%VAR%`/`$VAR`(见本节开头) |
 | `title` | string? | 无 | 桌面版窗口标题;CLI 忽略 |

@@ -17,6 +17,7 @@ pub mod logs;
 pub mod model;
 #[cfg(feature = "reverse-proxy")]
 pub mod proxy;
+pub(crate) mod retention;
 pub mod service;
 pub mod supervisor;
 pub mod tui;
@@ -126,10 +127,22 @@ pub async fn serve_with_shutdown(
         tracing::warn!("[warden] reverse-proxy feature 未编译,配置中的 [proxy] 段将被忽略");
     }
     let alert_webhook = cfg.daemon.alert_webhook.clone();
+    // 日志保留配置同样须在 cfg 被 build_state 消费前取出
+    let retention_data_dir = cfg.daemon.data_dir.clone();
+    let retention_log_dir = cfg.daemon.log_dir.clone();
+    let retention_days = cfg.daemon.log_retention_days;
     // [proxy] 段须在 cfg 被 build_state 消费前取出(引擎只在 feature 编译时拉起)
     #[cfg(feature = "reverse-proxy")]
     let proxy_launch = cfg.proxy.clone();
     let state = api::build_state(cfg, config_path);
+    // 日志保留:启用时启动即清一轮,此后每 6 小时(随 shutdown 退出);
+    // 放在 start_auto 之前,避免服务就绪等待推迟首轮清理
+    crate::retention::spawn_log_retention(
+        &retention_data_dir,
+        &retention_log_dir,
+        retention_days,
+        shutdown.clone(),
+    );
     state.supervisor.start_auto().await;
 
     // 反向代理(P2):https(TLS 终止 + 证书热重载 + 到期检测)+ http

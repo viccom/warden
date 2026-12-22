@@ -2,8 +2,8 @@
 
 > **跨会话接续入口**:新会话先读本文件的「当前进度」,再按需查 [`DESIGN.md`](./DESIGN.md) 对应章节,然后从下一个 `[ ]` 步骤继续。每完成一步把 `[ ]` 改 `[x]` 并更新「最后更新」日期,必要时写「变更日志」。
 
-- **最后更新**:2026-10-13
-- **当前阶段**:Phase 6 反向代理 P0–P6 全完成(P6 证书编排器 2026-10-07 落地);2026-10-06 metrics FD/内存泄漏根治(v0.3.3)。测试双形态全绿 + fmt/clippy 双形态 clean
+- **最后更新**:2026-12-22
+- **当前阶段**:Phase 6 反向代理 P0–P6 全完成(P6 证书编排器 2026-10-07 落地);2026-10-06 metrics FD/内存泄漏根治(v0.3.3);2026-12-22 日志保留清理(`log_retention_days`)落地。测试双形态全绿 + fmt/clippy 双形态 clean
 - **下一步**:桌面版 P2(metrics 图表/系统通知/自动发现)或自升级(取舍讨论见 RESEARCH-SELF-UPDATE.md)或 Phase 2 剩余(systemd enable/linger 实测)
 
 ---
@@ -113,6 +113,7 @@
 
 ## 变更日志
 
+- **2026-12-22(日志保留清理 ✅)**:`[daemon]` 新增 `log_retention_days`(0/缺省 = 关闭;启用时最小 2 天,配 1 按 2 执行并告警——钳制告警抽为纯函数 `retention_days_warning`,由 `Config::validate` 与 `spawn_log_retention` 共用:启动路径的 validate 早于 tracing 初始化,故在 spawn 侧补发保证启动日志可见)+ 新增 `src/retention.rs`(crate 内模块):启动即清一轮、此后每 6 小时(`MissedTickBehavior::Delay`),随 shutdown 退出;启动点在 `start_auto` 之前。按**文件名日期不晚于「今天 − N 天」**删除(`date <= cutoff`,保留最近 N 天),命名**按目录精确匹配**:服务目录只认 `<YYYY-MM-DD>.log`,`log_dir` 只认 `warden.log.<日期>`/`proxy-access.log.<日期>` 两个前缀。安全护栏:未带日期/命名不符的文件永不删除、最近 24 小时内修改过的文件跳过(含 mtime 在未来)、只删常规文件且不跟随符号链接、服务日志只扫一层子目录、超大天数走 `checked_sub_days` 报告错误不 panic。计数/字节/失败路径均有日志。测试:retention 单测 10(生效天数/告警纯函数/按目录风格命名解析/过期删除与保留边界/仅标准命名与单层扫描/活跃护栏/未来 mtime/缺目录与关闭态/超大天数/符号链接 unix-only),config 单测扩展(缺省 0/显式 14)。文档:AGENT-GUIDE §2.1(边界、命名范围、改动需重启)、DESIGN §7+§9、demo 配置、CLAUDE.md 模块表、本文件。
 - **2026-11-11(配置文件写回权限收敛 0600)**:主配置文件(`services.toml`,含 daemon token 与各服务采集 token 明文)此前每次 CRUD 写回都被打回 `0664`——`config_edit.rs` 的 `atomic_write` 用 `std::fs::write` 写临时文件再 `rename` 覆盖,rename 换 inode → 原 mode 丢失,新文件按 umask 002 落成 0664(2026-11-11 实测)。修法与 `proxy/certmgr.rs` 的 acme.env 同款:unix 下临时文件用 `OpenOptionsExt::mode(0o600)` **创建即定权限**(避免明文先以宽权限落盘再 chmod 的时间窗),rename 前再 `set_permissions` 收敛既存临时文件,rename 后兜底再收敛一次;Windows 无 mode 概念,保留原写法。测试:config_edit 单测 +2(预置 0666 文件写回后须为 0600;首次创建亦为 0600),两个用例 unix-only。验证:`cargo fmt --all --check` / `cargo clippy --all-targets -- -D warnings` 零告警 / `cargo test` 230 passed 0 failed。文档:AGENT-GUIDE §7 安全节补「daemon 自行保证 0600,升级后手工确认一次」。生产验证:升级二进制后经 API 做一次同内容 PUT,`~/.config/warden/services.toml` 权限保持 `0600`(修复前会被打回 0664)。
 
 - **2026-10-13(环境变量值引号误写防护:软校验 + 文档补漏)**:用户实战踩坑——TOML 语法引号误写进 environment 值(`K = "\"data\""` → 子进程拿到带字面引号的值,Windows 拼路径直接非法),叠加「手改文件未 reload、UI 保存把旧值写回」把问题掩盖了两轮。三层修复:① **后端软校验**:config.rs 新增 `env_value_warnings(env, owner)`(值以引号字符开头且结尾 → 告警;按键序保证确定性),接入 `Config::validate()`(服务 + `[daemon] env`,启动/reload 落 tracing warn);② **API 透出**:create/update 成功响应增 `warnings` 字段(告警不拒绝,值原样落盘);③ **前端拦截**:Web 表单提交前同规则检查,命中红字提示具体 key 并阻止提交(表单契约是裸值),保存成功后响应有 warnings 则 toast。文档:AGENT-GUIDE §2 开篇补「语法错误分级(整文件致命 vs 单项跳过)」与「环境变量值是裸内容/不展开 %VAR%」、env/environment 字段行提示、§6.2 排障表 +2 行(路径含引号、手改未 reload 被 UI 覆盖);example.toml 两处注释补写法。测试:config 单测 +3(引号值不跳服务/直测双形态与无误报/daemon env)、crud_config_e2e +1(警告不拒绝 + 响应 warnings + 值原样落盘)。验证:ON 228 / OFF 149 全绿 + 双形态 fmt/clippy 零警告 + JS node --check。未覆盖:UI 视觉待浏览器确认(惯例);旧版已部署实例需升级后才获此防护。

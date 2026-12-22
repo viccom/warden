@@ -342,6 +342,7 @@ pub struct LogHub {
 - **历史快照**:`snapshot(tail_n)` 从 VecDeque 取最近 N 行(供 `GET /logs?tail=N`)。
 - **实时流**:`subscribe()` 返回 broadcast Receiver(供 `GET /logs/stream` 的 SSE 推送)。
 - **文件落盘**:每行同步 append 到 `data_dir/logs/<name>/<YYYY-MM-DD>.log`(tracing-appender daily 风格)。Phase 1 落盘可选(`log_dir` 非空才写)。
+- **保留清理**:`[daemon] log_retention_days > 0` 时启动即清一轮、此后每 6 小时按文件名日期删除过期轮转日志(`src/retention.rs`);仅匹配上述服务日志与 `<log_dir>/{warden,proxy-access}.log.<日期>`,未带日期/命名不符的文件不动,最近 24h 修改过的跳过。
 
 ## 8. HTTP API
 
@@ -386,6 +387,7 @@ api_bind      = "127.0.0.1:8789"
 auth_token    = "warden-secret-change-me"   # 留空 "" 则不鉴权
 data_dir      = "./data"
 log_dir       = "./logs"
+# log_retention_days = 14                      # 日志保留天数(0 = 不清理;启用时最小 2;改动需重启)
 # alert_webhook = "http://127.0.0.1:9000/hook"   # 健康检查状态迁移告警(POST JSON)
 # env = { RUST_LOG = "info" }                     # 全局环境变量(service 同名覆盖)
 # title = "my-warden"                             # 桌面版窗口/标题栏名称(CLI 忽略)

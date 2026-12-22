@@ -38,6 +38,11 @@ pub struct DaemonConfig {
     pub data_dir: String,
     #[serde(default = "default_log_dir")]
     pub log_dir: String,
+    /// 日志保留天数(0 = 不清理):按文件名日期删除过期轮转日志,
+    /// 覆盖 `<data_dir>/logs/<服务>/<日期>.log` 与 `<log_dir>/{warden,proxy-access}.log.<日期>`。
+    /// 启用时最小 2 天;未带日期的文件永不删除(见 `retention` 模块)。
+    #[serde(default)]
+    pub log_retention_days: u32,
     /// 健康检查告警 webhook(状态迁移时 POST JSON;空则仅日志)。
     #[serde(default)]
     pub alert_webhook: Option<String>,
@@ -95,6 +100,7 @@ impl Default for DaemonConfig {
             auth_token: String::new(),
             data_dir: default_data_dir(),
             log_dir: default_log_dir(),
+            log_retention_days: 0,
             alert_webhook: None,
             env: HashMap::new(),
             title: None,
@@ -505,6 +511,9 @@ impl Config {
         for w in env_value_warnings(&self.daemon.env, "[daemon] env") {
             tracing::warn!("[config] {w}");
         }
+        if let Some(w) = crate::retention::retention_days_warning(self.daemon.log_retention_days) {
+            tracing::warn!("[config] [daemon] {w}");
+        }
         for e in validate_config(self) {
             tracing::warn!("[config] [proxy] {e}");
         }
@@ -746,6 +755,7 @@ restart = { mode = "unexpected", expected_exit_codes = [0, 130], max_retries = 5
         let cfg = Config::parse(toml).unwrap();
         assert_eq!(cfg.daemon.api_bind, "127.0.0.1:8789");
         assert_eq!(cfg.daemon.data_dir, "./data");
+        assert_eq!(cfg.daemon.log_retention_days, 0);
     }
 
     #[test]
@@ -756,6 +766,7 @@ api_bind = "0.0.0.0:9999"
 auth_token = "secret"
 data_dir = "/var/warden"
 log_dir = "/var/log/warden"
+log_retention_days = 14
 
 [[service]]
 name = "a"
@@ -765,6 +776,7 @@ command = "/bin/true"
         assert_eq!(cfg.daemon.api_bind, "0.0.0.0:9999");
         assert_eq!(cfg.daemon.auth_token, "secret");
         assert_eq!(cfg.daemon.data_dir, "/var/warden");
+        assert_eq!(cfg.daemon.log_retention_days, 14);
     }
 
     #[test]
