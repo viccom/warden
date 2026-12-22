@@ -267,6 +267,10 @@ mod tests {
 
     /// 意图:消失的服务 PID(停止/重启换号)不得在采样表里长期滞留——
     /// 否则崩溃循环服务无限累积条目(与 sysinfo 死条目同族)。
+    ///
+    /// 占位 PID 须**确定存活**:此前用 `pid + 1`("几乎必然不存在"),并发测试进程
+    /// 恰好拿到该 PID 时会被当作存活服务采样进表,「两表为空」断言随机失败
+    /// (CI 2026-12-22 实测)。
     #[cfg(target_os = "linux")]
     #[test]
     fn sampler_prunes_vanished_pids() {
@@ -274,9 +278,26 @@ mod tests {
         let mut s = ProcSampler::new();
         s.refresh(&[pid]);
         assert!(s.sample(pid).is_some());
-        // 下一轮 pid 集不再包含该 PID(模拟服务已停)→ 两表都应清空它
-        s.refresh(&[pid + 1]); // pid+1 几乎必然不存在,仅占位触发 retain
+        // 下一轮 pid 集换成另一个确定存活的 PID(父进程),原 PID 视为已停
+        let ppid = parent_pid();
+        s.refresh(&[ppid]);
         assert!(s.sample(pid).is_none(), "消失 PID 的缓存应被清理");
-        assert!(s.prev.is_empty() && s.last.is_empty());
+        assert!(
+            !s.prev.contains_key(&pid) && !s.last.contains_key(&pid),
+            "消失 PID 不得滞留在基线表/结果表"
+        );
+        assert!(s.sample(ppid).is_some(), "仍在采样的 PID 不受影响");
+    }
+
+    /// 本测试进程的父进程 PID(Linux `/proc/self/status` 的 `PPid`),测试期间必然存活。
+    #[cfg(target_os = "linux")]
+    fn parent_pid() -> u32 {
+        std::fs::read_to_string("/proc/self/status")
+            .unwrap()
+            .lines()
+            .find(|l| l.starts_with("PPid:"))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|v| v.parse().ok())
+            .expect("读取 /proc/self/status 的 PPid 失败")
     }
 }
