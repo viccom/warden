@@ -3,7 +3,7 @@
 > **跨会话接续入口**:新会话先读本文件的「当前进度」,再按需查 [`DESIGN.md`](./DESIGN.md) 对应章节,然后从下一个 `[ ]` 步骤继续。每完成一步把 `[ ]` 改 `[x]` 并更新「最后更新」日期,必要时写「变更日志」。
 
 - **最后更新**:2026-12-22
-- **当前阶段**:Phase 6 反向代理 P0–P6 全完成(P6 证书编排器 2026-10-07 落地);2026-10-06 metrics FD/内存泄漏根治(v0.3.3);2026-12-22 日志保留清理(`log_retention_days`)与 API 鉴权加固(`operator_token` + `allowed_command_paths`,见 PLAN-API-AUTHZ.md)落地,同日深度审查发现的 7 项问题已修复。测试双形态全绿 + fmt/clippy 双形态 clean
+- **当前阶段**:Phase 6 反向代理 P0–P6 全完成(P6 证书编排器 2026-10-07 落地);2026-10-06 metrics FD/内存泄漏根治(v0.3.3);2026-12-22 日志保留清理(`log_retention_days`)与 API 鉴权加固(`operator_token` + `allowed_command_paths`,见 PLAN-API-AUTHZ.md)落地,同日深度审查发现的 7 项问题已修复,版本号升至 0.5.0。测试双形态全绿 + fmt/clippy 双形态 clean
 - **下一步**:桌面版 P2(metrics 图表/系统通知/自动发现)或自升级(取舍讨论见 RESEARCH-SELF-UPDATE.md)或 Phase 2 剩余(systemd enable/linger 实测)
 
 ---
