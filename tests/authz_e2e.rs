@@ -29,6 +29,11 @@ struct Fixture {
 /// 临时目录 + 真实配置文件(一个 auto_start = false 的长期运行服务 `svc`)+ build_state。
 /// `daemon_extra` 追加在 `[daemon]` 段(如 `operator_token = "…"`)。
 fn setup(tag: &str, daemon_extra: &str) -> Fixture {
+    setup_with_service(tag, daemon_extra, "svc")
+}
+
+/// 同 `setup`,但服务名可指定(路径百分号编码相关用例用中文名)。
+fn setup_with_service(tag: &str, daemon_extra: &str, name: &str) -> Fixture {
     let dir = std::env::temp_dir().join(format!("warden-authz-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -38,7 +43,7 @@ fn setup(tag: &str, daemon_extra: &str) -> Fixture {
         &cfg_path,
         format!(
             "[daemon]\ndata_dir = \"\"\nlog_dir = \"\"\nauth_token = \"{ADMIN}\"\n{daemon_extra}\n\n\
-             [[service]]\nname = \"svc\"\ncommand = \"{cmd}\"\nargs = {}\nauto_start = false\n",
+             [[service]]\nname = \"{name}\"\ncommand = \"{cmd}\"\nargs = {}\nauto_start = false\n",
             serde_json::to_string(&args).unwrap()
         ),
     )
@@ -208,6 +213,32 @@ async fn operator_token_can_read_and_control_existing_services() {
         let (status, body) = get(&f.state, "/api/v1/proxy", &op).await;
         assert_eq!(status, StatusCode::OK, "{body}");
     }
+
+    let _ = std::fs::remove_dir_all(f.cfg_path.parent().unwrap());
+}
+
+/// 意图:UI 用 encodeURIComponent 发送名称;中文服务名经百分号编码后,操作权限
+/// 同样可查看状态/日志并启停(路径参数先解码再匹配,不再一刀切拒绝 `%`)。
+#[tokio::test]
+async fn operator_token_can_control_percent_encoded_service_name() {
+    let f = setup_with_service(
+        "encoded",
+        &format!("operator_token = \"{OPERATOR}\""),
+        "svc-中文",
+    );
+    let op = bearer(OPERATOR);
+    // "svc-中文" 的 URL 编码(中 = %E4%B8%AD,文 = %E6%96%87)
+    let enc_name = "svc-%E4%B8%AD%E6%96%87";
+
+    let (status, body) = get(&f.state, &format!("/api/v1/services/{enc_name}"), &op).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post(&f.state, &format!("/api/v1/services/{enc_name}/start"), &op).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    wait_running(&f.state, enc_name).await;
+    let (status, body) = get(&f.state, &format!("/api/v1/services/{enc_name}/logs"), &op).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = post(&f.state, &format!("/api/v1/services/{enc_name}/stop"), &op).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 
     let _ = std::fs::remove_dir_all(f.cfg_path.parent().unwrap());
 }

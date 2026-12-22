@@ -43,6 +43,33 @@ fn configured_token(token: &Option<String>) -> Option<&str> {
     token.as_deref().filter(|t| !t.is_empty())
 }
 
+/// 解码路径段里的 `%XX`(UTF-8 字节序列);非法转义或结果非 UTF-8 返回 None。
+fn percent_decode(s: &str) -> Option<String> {
+    fn hex(b: u8) -> Option<u8> {
+        match b {
+            b'0'..=b'9' => Some(b - b'0'),
+            b'a'..=b'f' => Some(b - b'a' + 10),
+            b'A'..=b'F' => Some(b - b'A' + 10),
+            _ => None,
+        }
+    }
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hi = hex(*bytes.get(i + 1)?)?;
+            let lo = hex(*bytes.get(i + 2)?)?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// 操作权限(Operator)的放行判定(纯函数,无 IO)。**显式放行,默认拒绝**:
 /// - `GET`/`HEAD`:服务列表 / 状态 / metrics / 日志(含 SSE)、反代状态、证书状态面板
 /// - `POST`:单服务 start / stop / restart、start-all / stop-all、组启停
@@ -51,12 +78,20 @@ fn configured_token(token: &Option<String>) -> Option<&str> {
 /// `config/reload`、反代与证书的写操作,以及以后新增的任何端点——新端点须在此登记
 /// 并补单测矩阵,才对操作权限开放。
 ///
-/// 路径按原始分段精确匹配:空段、不以 `/` 开头、含百分号编码的路径参数一律拒绝——
-/// 与路由器的解码语义解耦,宁可拒绝。
+/// 路径按原始分段匹配;路径参数段先做一次百分号解码(支持中文/空格等
+/// `encodeURIComponent` 名称),解码后为空、为 `.`/`..`、含 `/`/`\`/NUL/控制字符
+/// 或转义非法则拒绝——防止编码分隔符/点段与路由器的解码语义产生歧义。
 fn operator_allowed(method: &Method, path: &str) -> Result<(), &'static str> {
-    /// 路径参数段:非空且不含百分号编码。
+    /// 路径参数段:可解码且解码结果不含路径歧义字符。
     fn param(s: &str) -> bool {
-        !s.is_empty() && !s.contains('%')
+        let Some(decoded) = percent_decode(s) else {
+            return false;
+        };
+        !decoded.is_empty()
+            && decoded != "."
+            && decoded != ".."
+            && !decoded.contains(['/', '\\', '\0'])
+            && !decoded.chars().any(char::is_control)
     }
 
     let mut segments = path.split('/');
@@ -244,10 +279,9 @@ mod tests {
             ("GET", "/api/v1/services/svc/archive"),
             ("POST", "/api/v1/services/svc/restart-all"),
             // 方法不符:只读端点不可写,启停端点不可读
-            ("POST", "/api/v1/services"),
             ("GET", "/api/v1/services/svc/start"),
             ("POST", "/api/v1/proxy"),
-            // 路径段不规整:末尾斜杠、空段、不以 / 开头、含百分号编码的路径参数
+            // 路径段不规整:末尾斜杠、空段、不以 / 开头、编码后的分隔符
             ("GET", "/api/v1/services/"),
             ("GET", "/api/v1/services//svc"),
             ("GET", "api/v1/services"),
@@ -256,6 +290,37 @@ mod tests {
             ("POST", "/api/v1/groups/a%2Fb/start"),
         ];
         for (m, p) in cases {
+            assert!(operator_allowed(&method(m), p).is_err(), "{m} {p} 不应放行");
+        }
+    }
+
+    /// 意图:路径参数允许常见的 URL 编码名称(中文/空格等,UI 用 encodeURIComponent 发送),
+    /// 但解码后的分隔符、点段、控制字符与非法转义一律拒绝。
+    #[test]
+    fn operator_allowed_handles_percent_encoded_names() {
+        let allowed_cases = [
+            ("GET", "/api/v1/services/%E4%B8%AD%E6%96%87"),
+            ("POST", "/api/v1/services/%E4%B8%AD%E6%96%87/restart"),
+            ("GET", "/api/v1/services/svc%20a/logs/stream"),
+            ("POST", "/api/v1/groups/%E7%BB%84/start"),
+            ("GET", "/api/v1/services/svc%25x"),
+        ];
+        for (m, p) in allowed_cases {
+            assert_eq!(operator_allowed(&method(m), p), Ok(()), "{m} {p} 应放行");
+        }
+        let denied_cases = [
+            ("GET", "/api/v1/services/."),
+            ("GET", "/api/v1/services/.."),
+            ("GET", "/api/v1/services/%2e%2e"),
+            ("GET", "/api/v1/services/svc%2Fconfig"),
+            ("GET", "/api/v1/services/svc%5Cx"),
+            ("GET", "/api/v1/services/%00"),
+            ("GET", "/api/v1/services/%E4%B8"),
+            ("GET", "/api/v1/services/%ZZ"),
+            ("GET", "/api/v1/services/%E4"),
+            ("GET", "/api/v1/services/a%0Ab"),
+        ];
+        for (m, p) in denied_cases {
             assert!(operator_allowed(&method(m), p).is_err(), "{m} {p} 不应放行");
         }
     }

@@ -301,7 +301,7 @@ warden [--config <path>] <COMMAND>
   - 例外:路径不存在(如 `POST /api/v1/services/x/typo`)返回**空 body 的 404**;
     反向代理自身的错误页(421/502/503)是 HTML,不是 JSON
 - 时间格式:RFC3339 **UTC**(`2026-09-20T06:58:41.637414369Z`);换算本地时间需 +8(东八区)
-- 服务名出现在路径中:`/api/v1/services/{name}`;分组名同理出现于 `/api/v1/groups/{group}`
+- 服务名出现在路径中:`/api/v1/services/{name}`;分组名同理出现于 `/api/v1/groups/{group}`。名称按 URL 编码发送(中文/空格等,UI 用 `encodeURIComponent`),后端解码后匹配;操作权限 token 同样支持编码后的名称
 
 ### 4.2 端点总表
 

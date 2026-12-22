@@ -57,7 +57,7 @@ auth_token     = "…"                                # 全功能 token(语义�
 | 须全功能 | 其余全部:服务的增删改、`get_config`(含 `environment` 明文)、`config-file` 读写、`config/reload`、反代路由与证书的写操作,以及**以后新增的任何端点** |
 
 - 判定集中在 `auth_middleware`,用纯函数 `operator_allowed(method, path)`;各 handler 不动。
-- 路径按原始分段精确匹配:空段、含百分号编码的路径参数一律拒绝(与路由器的解码语义解耦)。
+- 路径按原始分段匹配;路径参数段先做一次百分号解码(支持中文/空格等 `encodeURIComponent` 名称,与 UI 发送方式一致),解码后为空、为 `.`/`..`、含 `/`/`\`/NUL/控制字符或转义非法一律拒绝(防编码分隔符/点段与路由器解码语义产生歧义)。
 - `HEAD` 与 `GET` 同等对待。
 
 ### 命令路径白名单
@@ -107,6 +107,7 @@ auth_token     = "…"                                # 全功能 token(语义�
 | `operator_token` + 放行表外端点(含全部 PUT/DELETE、新增服务、`get_config`、`config-file`、reload、反代/证书写) | 403,配置文件字节不变 |
 | `operator_token = ""`,`Authorization: Bearer ` | 401 |
 | `operator_token == auth_token` | 按全功能,启动告警 |
+| `operator_token` + 中文/空格服务名(URL 编码路径) | 200/403 按端点放行表;解码后含 `/`、`\`、`.`/`..`、控制字符或非法转义 | 403 |
 | 白名单未配置 | API 新增任意命令通过路径检查 |
 | 白名单配置,命令在允许目录下 / 等于允许文件 | 通过 |
 | 白名单配置,命令非绝对 / 含 `..` / 同前缀相邻目录 / 全部允许项无效 | 400,原因含命令与允许项 |

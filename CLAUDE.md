@@ -99,7 +99,7 @@ curl -X DELETE http://127.0.0.1:8789/api/v1/proxy/routes/<host>
 
 ## 常见流程
 
-- **新增 API 端点**:`api/routes_*.rs` 加 handler → `api/mod.rs` `build_router` 注册路由 → 免鉴权则在 `auth.rs` 加白名单。
+- **新增 API 端点**:`api/routes_*.rs` 加 handler → `api/mod.rs` `build_router` 注册路由 → 免鉴权则在 `auth.rs` 加白名单。新端点**默认仅全功能 token(`auth_token`)可用**;需对操作权限(`operator_token`)开放时,在 `auth.rs` 的 `operator_allowed` 放行表登记并补单测矩阵(显式放行、默认拒绝;只读或启停既有服务类端点才考虑开放),同步 `docs/AGENT-GUIDE.md` §2.1。
 - **新增配置字段**:`config.rs` 对应 struct 加 `#[serde(default)]` + `Default` 实现。
 - **新增状态/监护行为**:`model.rs` 加状态 → `supervisor/proc.rs` 状态机分支。
 - **Phase 推进**:读 `docs/ROADMAP.md` 对应 Phase → 实现 → 每步更新 ROADMAP checkbox + 变更日志 + 必要时补 DESIGN。
