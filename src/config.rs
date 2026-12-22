@@ -518,7 +518,7 @@ pub fn validate_command_path(command: &str, allowed: &[String]) -> Result<(), St
         ));
     }
     let cmd = normalized_abs(command)
-        .filter(|_| !command.ends_with(['/', '\\']))
+        .filter(|_| !command.chars().last().is_some_and(std::path::is_separator))
         .ok_or_else(|| {
             format!(
                 "命令路径受限(allowed_command_paths 已配置):命令 '{command}' 不是规范化的绝对路径。\
@@ -1055,6 +1055,18 @@ command = "/bin/true"
     fn validate_command_path_is_case_sensitive_outside_windows() {
         let dir = abs(&["OPT", "App"]);
         assert!(validate_command_path(&abs(&["opt", "App", "x"]), &[dir]).is_err());
+    }
+
+    /// 意图:Unix 上反斜杠是合法文件名字符,不是路径分隔符——末尾反斜杠不得误判为末尾斜杠。
+    #[cfg(not(windows))]
+    #[test]
+    fn validate_command_path_allows_trailing_backslash_on_unix() {
+        let dir = abs(&["opt", "app"]);
+        let cmd = format!("{dir}/tool\\");
+        assert_eq!(
+            validate_command_path(&cmd, std::slice::from_ref(&dir)),
+            Ok(())
+        );
     }
 
     #[test]

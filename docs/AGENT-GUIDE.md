@@ -413,9 +413,9 @@ data: {"stream":"stdout","level":"unknown","ts":"2026-09-20T06:58:41.637414369Z"
 | 400 | `config` | `config error: body.name 'other' 与路径 'x' 不一致` | PUT 时 body.name 必须等于路径 name |
 | 400 | `config` | `config error: 配置文件中不存在服务 'ghost' 的条目` | 该服务未注册:PUT 只改已存在的条目,新增用 `POST /services` |
 | 400 | `config` | `config error: 路由 'x:8080':host 禁端口...` | 去掉端口/路径,host 只能是域名 |
+| 400 | `config` | `config error: 命令路径受限(allowed_command_paths 已配置):命令 '…' 不在允许范围内。当前允许:…` | 按 `message` 改为绝对路径,或把其所在目录追加进允许项(见 §2.1) |
 | 401 | —(纯文本) | `invalid or missing token` | 加 `Authorization: Bearer <token>` |
 | 403 | `forbidden` | `forbidden: 操作权限 token 不能执行此操作(仅支持查看状态/日志与启停既有服务):POST /api/v1/services` | 用的是 `operator_token`:增删改、配置文件读写、reload、反代/证书写操作须换 `auth_token` |
-| 400 | `config` | `config error: 命令路径受限(allowed_command_paths 已配置):命令 '…' 不在允许范围内。当前允许:…` | 按 `message` 改为绝对路径,或把其所在目录追加进允许项(见 §2.1) |
 | 404 | `not_found` | `service not found: nope` | 核对服务名(`GET /services` 取全量) |
 | 404 | `not_found` | `service not found: x 未配置 config_file` | 先 PUT 服务配置补 `config_file` |
 | 409 | `conflict` | `service 'x' 当前为「running」无法删除,请先停止` | 先 `stop` 再 `DELETE` |

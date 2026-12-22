@@ -18,7 +18,7 @@ auth_token = ""                 # 留空 = 不鉴权(仅适合本机/内网);对
 data_dir   = "./data"           # 运行数据根目录(相对配置基准目录,即包根)
 log_dir    = "./logs"           # warden 自身日志目录(按日滚动)
 # log_retention_days = 14       # 日志保留天数:0/缺省 = 不清理;启用后按文件名日期清理过期轮转日志(最小 2;改动需重启)
-# allowed_command_paths = ["/usr/local/bin"]   # 命令路径白名单:空/缺省 = 不限制;非空时 API 新增服务或更换 command 须位于允许路径下
+# allowed_command_paths = ["C:/Tools"]   # 命令路径白名单:空/缺省 = 不限制;非空时 API 新增服务或更换 command 须位于允许路径下(须为绝对路径,Windows 例 C:/Tools)
 
 # ── 演示 1:持续 ping 本机(等价"常驻进程")──────────────────────
 # 验证:日志采集(API 读日志)、优雅停止(CTRL-C 后进程组被回收)。

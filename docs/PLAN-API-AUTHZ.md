@@ -1,6 +1,6 @@
 # 实施方案:API 鉴权角色(操作权限 token)+ 命令路径白名单
 
-> **状态**:**已实施完成(2026-12-22)**,双形态 fmt/clippy/test 全绿 + 真实二进制冒烟 22 项通过。checkbox 记录 TDD 过程;偏差与教训见文末「实施记录」。
+> **状态**:**已实施完成(2026-12-22)**,双形态 fmt/clippy/test 全绿(默认 268 / 无默认 189 passed);当日深度审查发现的问题已逐项修复(见文末「深度审查修复」),与三个功能提交一并推送。checkbox 记录 TDD 过程;偏差与教训见文末「实施记录」。
 > **日期**:2026-12-22
 > **验证门槛**(CLAUDE.md):每步 `cargo fmt --all --check` + `cargo clippy --all-targets --jobs 6 -- -D warnings` + `cargo test --jobs 6` 三项全绿,默认 feature 与 `--no-default-features` 两形态;改到发行包内容另跑 `./scripts/package-cli-dist.sh --bin-dir target/release --platform linux-x86_64 --out /tmp/pkg`。
 
@@ -150,7 +150,7 @@ e2e 安全约束:凡会触达写端点的用例,`build_state` 必须显式传入
 4. 冒烟脚本在命令替换的子 shell 里启动实例,`PIDS` 数组没传回父进程,`trap` 清理未生效——残留的 6 个临时实例
    (均无托管服务、随机端口)已按 exe 路径逐个核对后终止,生产实例未受影响。以后在父 shell 记录 PID。
 
-**验证**
+**验证(首轮,审查修复前)**
 
 - `cargo fmt --all --check` / `cargo clippy --all-targets --jobs 6 -- -D warnings` / `cargo test --jobs 6`:
   默认形态 **264 passed**、`--no-default-features` 形态 **185 passed**,均 0 failed。
@@ -158,17 +158,35 @@ e2e 安全约束:凡会触达写端点的用例,`build_state` 必须显式传入
   403 为 JSON 且被拒请求不改配置文件;白名单外的命令 400 且原因含命令与允许项;配置疏漏的启动告警可见。
 - `./scripts/package-cli-dist.sh --bin-dir target/release --platform linux-x86_64` 退出码 0,包内文档与示例配置已含新字段。
 
+**深度审查修复(2026-12-22 第二轮)**
+
+1. **操作权限拒绝百分号编码名称(功能缺陷)**:`operator_allowed` 的路径参数改为一律先做一次百分号解码,解码后为空、`.`/`..`、含 `/`/`\`/NUL/控制字符或非法转义仍拒绝;中文/空格等 `encodeURIComponent` 名称可正常查看与启停。单测新增编码放行/拒绝矩阵,e2e 新增中文服务名启停用例。
+2. **warden 滚动日志名 UTC vs 清理截止日本地日**:`purge_expired_logs` 改为分别接收 `today_local`(服务日志)与 `today_utc`(tracing-appender 生成的 `warden.log.*`/`proxy-access.log.*`),`spawn_log_retention` 从同一时刻的 `Local::now()` 派生两者;新增跨时区边界单测(本地已跨日、UTC 未跨日不得提前删)。
+3. **日期解析过宽**:`parse_dated_log_name` 改为严格校验 10 字节 `YYYY-MM-DD` + round-trip,拒绝 `2026-1-1`、`2026-12-8`、`+2026-12-08`、`-0001-01-01` 等 chrono 能解析但非 warden 生成格式的名字;单测扩展。
+4. **Windows demo 配置示例为 POSIX 路径**:`config/services.demo.windows.toml` 改为 `["C:/Tools"]`,`services.example.toml` 注明按平台填写绝对路径。
+5. **启动告警重复/刷屏**:`daemon_auth_warnings` 与 `retention_days_warning` 移出 `Config::validate`(反代面板/证书探测每次 `Config::load` 会重读文件导致每次刷屏,桌面版还会 validate + serve 各发一遍);改由 `serve_with_shutdown`/`spawn_log_retention`(启动唯一入口)与 `routes_service::reload` 记录。
+6. **Unix 末尾反斜杠误判**:`validate_command_path` 改用 `std::path::is_separator` 判断末尾分隔符,Unix 上 `\` 不再被当成路径分隔符误拒;新增 unix-only 单测。
+7. **杂项**:`daemon_auth_warnings` 去掉多余的 `String` clone;删除 auth 单测里重复的 `POST /api/v1/services` 用例;AGENT-GUIDE 状态码表 400 行归位。
+8. **项目流程说明(经用户授权)**:`CLAUDE.md`「常见流程 → 新增 API 端点」补充:新端点默认仅全功能 token 可用,需对操作权限开放时登记 `operator_allowed` 放行表并补单测矩阵。
+
+**验证(第二轮,审查修复后)**:
+
+- `cargo fmt --all --check` 退出 0;`cargo clippy --all-targets --jobs 6 -- -D warnings` 与 `--no-default-features` 形态均退出 0;
+  `cargo test --jobs 6` 默认 **268 passed**、`--no-default-features` **189 passed**,0 failed(比首轮多 4 个回归用例)。
+- `cargo build --release --jobs 6` 与 `package-cli-dist.sh --platform linux-x86_64` 均退出 0,包内 `AGENT-GUIDE.md` 与示例配置为修复后文本。
+- release 二进制针对性冒烟(临时实例、随机端口;配置 `log_retention_days = 1`、两 token 相同):
+  启动时两类告警各 1 次 → `GET /api/v1/proxy/cert`(内部重读配置)后仍各 1 次 → `POST /api/v1/config/reload` 后各 2 次;
+  中文服务名的百分号编码路径 `GET` 返回 200。首轮的 22 项完整冒烟未重跑。
+
 **未覆盖**
 
 - Windows:路径大小写不敏感分支的单测(`#[cfg(windows)]`)只在 CI 运行;本地只验 Linux。
 - desktop crate 本机无法编译(缺 GTK,既有环境缺口),由 CI 覆盖。
 - `.github/workflows/release.yml` 的发包步骤只在打 tag 时执行,未本地验证。
-- **尚未 push**;推送后须跟踪 CI(windows + ubuntu)到终态。
+- 双平台 CI(windows + ubuntu)以推送后的 GitHub Actions 结果为准;本地只验 Linux。
 
-**待授权 / 未做**
+**未做**
 
-- CLAUDE.md「常见流程 → 新增 API 端点」应补一句:新端点默认仅全功能 token 可用,需对操作权限开放时更新
-  `operator_allowed` 放行表与单测矩阵。(修改 CLAUDE.md 需用户授权,本次未动。)
 - 常数时间比较(D11)、UI 按角色隐藏按钮、审计中的真实来源 IP。
 
 **部署状态**:尚未上线。上线步骤见「发布与回滚」。
