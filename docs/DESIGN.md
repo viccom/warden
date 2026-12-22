@@ -388,6 +388,7 @@ auth_token    = "warden-secret-change-me"   # 留空 "" 则不鉴权
 data_dir      = "./data"
 log_dir       = "./logs"
 # log_retention_days = 14                      # 日志保留天数(0 = 不清理;启用时最小 2;改动需重启)
+# allowed_command_paths = ["/usr/local/bin", "/opt/app/bin"]   # 命令路径白名单(空 = 不限制;仅约束 API 新增/更换命令)
 # alert_webhook = "http://127.0.0.1:9000/hook"   # 健康检查状态迁移告警(POST JSON)
 # env = { RUST_LOG = "info" }                     # 全局环境变量(service 同名覆盖)
 # title = "my-warden"                             # 桌面版窗口/标题栏名称(CLI 忽略)

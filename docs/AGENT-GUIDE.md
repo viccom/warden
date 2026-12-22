@@ -143,6 +143,7 @@ warden **不做任何变量展开**(`%VAR%` / `$VAR` 原样传递,Windows 的 `%
 | `data_dir` | string | `./data` | 被监护进程日志落盘根(`<data_dir>/logs/<服务名>/<日期>.log`);置空串 = 不落盘(仅内存) |
 | `log_dir` | string | `./logs` | warden 自身日志目录(按日滚动 `warden.log.<YYYY-MM-DD>`) |
 | `log_retention_days` | int | `0` | 日志保留天数:`0` = 不清理。启用后启动时与每 6 小时删除文件名日期不晚于「今天 − N 天」的轮转日志(保留最近 N 天;仅匹配 `<data_dir>/logs/<服务>/<YYYY-MM-DD>.log`、`<log_dir>/warden.log.<日期>`、`<log_dir>/proxy-access.log.<日期>`)。未带日期或命名不符的文件永不删除,最近 24 小时内修改过的文件跳过;最小 `2`(配 `1` 按 2 执行并告警)。**改动需重启 daemon 生效(同其他 `[daemon]` 启动期字段,`config/reload` 不重读本段)** |
+| `allowed_command_paths` | string[] | `[]` | 命令路径白名单:**缺省空 = 不限制**(与旧版行为一致)。非空时,经 API 新增服务、或修改服务时更换 `command`,命令必须是规范化的绝对路径,且等于某允许项或位于其目录之下(按路径分量匹配;Windows 不区分大小写;不解析符号链接、不展开 `~`/环境变量)。不通过返 `400`,`message` 给出命令、原因与当前允许项。只约束 API 写入:配置文件里的既有定义启动时不校验;修改服务但没换 `command` 时放行;允许项全部无效时一律拒绝。**它不是安全边界**(见 §7) |
 | `alert_webhook` | string? | 无 | 健康状态迁移告警 POST 目标 |
 | `env` | table | `{}` | 全局环境变量,注入**所有**被监护进程(服务的 `environment` 同名覆盖)。值是裸字符串,不加 TOML 引号以外的引号;不展开 `%VAR%`/`$VAR`(见本节开头) |
 | `title` | string? | 无 | 桌面版窗口标题;CLI 忽略 |
@@ -548,6 +549,7 @@ kill -TERM <warden_pid>      # Linux;Windows 服务模式: sc stop warden;前台
 | 反复重启后进 `failed` | 退避窗口内超过 `max_retries`(熔断) | 修根因 → `POST .../start`;或按需调大 `max_retries`/`restart_window_secs` |
 | 子进程自升级后被 warden 反复重启 | 旧进程主动 exit 被视作崩溃 | `restart.mode = "unexpected"` + `expected_exit_codes = [0]` |
 | API 返 401 | `auth_token` 已配置但请求没带/带错 | 加 `Authorization: Bearer <token>`;401 是纯文本不是 JSON |
+| 新增/修改服务返 400,`message` 含"命令路径受限" | `[daemon] allowed_command_paths` 已配置:命令不是规范化的绝对路径,或不在允许范围内 | 按 `message` 提示处理:改为绝对路径,或把其所在目录追加进允许项;清空列表即关闭限制(属启动期配置,改后需重启 daemon) |
 | 反代访问返 421 | Host 未命中任何路由(域名/子域拼写不符) | `GET /api/v1/proxy` 看 `routes`;auto 路由要求目标服务 `proxy = true` 且有 `ui_url` |
 | 反代访问返 503 / 502 | 目标服务未运行 / 服务未配 `ui_url` | 启动服务;或在 `[[service]]` 补 `ui_url` |
 | 被监护程序报路径含引号(如 `open D:\...\"data"\...: 文件名、目录名或卷标语法不正确`) | 环境变量值把 TOML 语法引号误写进了值(如 `K = "\"data\""`,子进程拿到带字面引号的 `"data"`) | 值写裸内容:`K = "data"`;Web UI 表单等号后原样填、不加引号。warden 对此有启动/保存告警 |
@@ -570,6 +572,8 @@ kill -TERM <warden_pid>      # Linux;Windows 服务模式: sc stop warden;前台
   原权限丢失、新文件按 umask 落成 `0664`,每次 CRUD 都会把权限打回去——现已修复,
   无需再手工 `chmod`;**旧版本部署升级后建议手工确认一次**(`stat -c '%a' ~/.config/warden/services.toml`)。
 - Web UI 页面本身在白名单(未鉴权可打开),但页面内所有操作都需要 token(浏览器里粘贴填写)。
+- **`allowed_command_paths` 只是防误操作的围栏,不是安全边界**:放行解释器(`python3`、`node`)或 shell 脚本后,
+  `args` 与 `environment` 不受约束,仍可执行任意代码。它能挡住"从 `/tmp` 之类的位置登记程序"这类失误。
 - `alert_webhook` 只发不收,注意目标端鉴权;URL 里不要内嵌凭据(会出现在配置文件中)。
 - 反代只做 Host 分流,不做 WAF/限流;对外暴露时应在更外层(nginx/OpenResty 等)终止 TLS 与限流。
 - 被监护进程的启动身份 = warden 的运行身份;**不要用管理员/root 跑无关业务**(Windows 服务模式默认 LocalSystem)。

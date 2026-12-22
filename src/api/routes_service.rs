@@ -113,6 +113,9 @@ pub async fn create(
         seen.insert(name);
     }
     config::validate_service(&svc, &mut seen).map_err(WardenError::Config)?;
+    // 命令路径白名单(未配置 = 不限制;不通过时原因随 400 返回)
+    config::validate_command_path(&svc.command, &st.allowed_command_paths)
+        .map_err(WardenError::Config)?;
     // 值疑似带 TOML 语法引号 → 告警不拒绝,随响应透出供前端提示
     let warns = config::env_value_warnings(&svc.environment, &format!("service '{}'", svc.name));
     let mut file = ConfigFile::load_or_create(&st.effective_config_path())?;
@@ -148,6 +151,15 @@ pub async fn update(
     // 值疑似带 TOML 语法引号 → 告警不拒绝,随响应透出供前端提示
     let warns = config::env_value_warnings(&svc.environment, &format!("service '{}'", svc.name));
     let _edit = lock(&st.config_edit_lock);
+    // 命令路径白名单:仅当更换了 command 才校验(存量服务不在白名单内仍可改其他字段)
+    let command_changed = st
+        .supervisor
+        .handle(&name)
+        .map_or(true, |h| lock(&h.inner).config.command != svc.command);
+    if command_changed {
+        config::validate_command_path(&svc.command, &st.allowed_command_paths)
+            .map_err(WardenError::Config)?;
+    }
     let mut file = ConfigFile::load_or_create(&st.effective_config_path())?;
     file.replace_service(&svc)?;
     file.save()?;

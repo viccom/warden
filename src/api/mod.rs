@@ -32,6 +32,9 @@ pub struct AppState {
     pub supervisor: Arc<Supervisor>,
     pub config_path: Option<PathBuf>,
     pub auth_token: Option<String>,
+    /// 命令路径白名单原文(空 = 不限制;`[daemon] allowed_command_paths`)。
+    /// 仅服务 create / update(更换 command 时)校验,见 `config::validate_command_path`。
+    pub allowed_command_paths: Vec<String>,
     pub version: &'static str,
     /// 窗口/标题栏名称(桌面版消费;来自 [daemon] title,CLI 场景为 None)。
     pub title: Option<String>,
@@ -93,6 +96,7 @@ pub fn build_state(cfg: Config, config_path: Option<PathBuf>) -> AppState {
         supervisor,
         config_path,
         auth_token,
+        allowed_command_paths: cfg.daemon.allowed_command_paths.clone(),
         version: crate::VERSION,
         title: cfg.daemon.title.clone(),
         data_dir,

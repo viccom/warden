@@ -121,6 +121,11 @@ pub async fn serve_with_shutdown(
     listener: TcpListener,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
+    // 启动期可见的 [daemon] 配置告警:Config::validate 早于 tracing 初始化,
+    // 启动路径的告警会丢,这里在日志就绪后补发(reload 路径由 validate 自行记录)
+    for w in config::daemon_auth_warnings(&cfg.daemon) {
+        tracing::warn!("[warden] {w}");
+    }
     // D8:feature 未编译时 [proxy] 配置仅告警并忽略(在 cfg 被 build_state 消费前检测)
     #[cfg(not(feature = "reverse-proxy"))]
     if should_warn_proxy_ignored(&cfg) {

@@ -17,6 +17,9 @@ data_dir      = "./data"                  # 运行数据根目录(LogHub 落盘�
 log_dir       = "./logs"                  # warden 自身日志目录(按日滚动)
 # title        = "rs-iot 现场监护"        # 桌面版窗口/标题栏名称(可选;CLI 忽略)
 # alert_webhook = "http://127.0.0.1:9000/hook"  # 健康状态迁移告警(可选,POST JSON)
+# 命令路径白名单(可选):非空时,经 API 新增服务或更换 command 须是位于允许路径下的绝对路径;
+# 只约束 API 写入,文件里的既有定义不受影响。空 = 不限制。
+# allowed_command_paths = ["/usr/local/bin", "/opt/app/bin"]
 # 全局环境变量:注入所有被监护进程(service 同名 key 覆盖全局)
 # 值是裸字符串:引号是 TOML 语法、不属于值(K = "\"v\"" 会把字面引号传给子进程);
 # 数字也写作字符串(PORT = "8080");不做 %VAR%/$VAR 展开

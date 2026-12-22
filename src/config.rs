@@ -7,7 +7,7 @@
 //!   4. 平台标准位置(用户级 config dir)
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -43,6 +43,11 @@ pub struct DaemonConfig {
     /// 启用时最小 2 天;未带日期的文件永不删除(见 `retention` 模块)。
     #[serde(default)]
     pub log_retention_days: u32,
+    /// 命令路径白名单:非空时,经 API 新增服务、或修改服务时更换 `command`,命令必须是
+    /// 规范化的绝对路径且位于任一项之下(目录递归;见 `validate_command_path`)。
+    /// 缺省空 = 不限制;只约束 API 写入,配置文件中的既有定义启动时不校验。
+    #[serde(default)]
+    pub allowed_command_paths: Vec<String>,
     /// 健康检查告警 webhook(状态迁移时 POST JSON;空则仅日志)。
     #[serde(default)]
     pub alert_webhook: Option<String>,
@@ -101,6 +106,7 @@ impl Default for DaemonConfig {
             data_dir: default_data_dir(),
             log_dir: default_log_dir(),
             log_retention_days: 0,
+            allowed_command_paths: Vec::new(),
             alert_webhook: None,
             env: HashMap::new(),
             title: None,
@@ -483,6 +489,106 @@ pub fn env_value_warnings(env: &HashMap<String, String>, owner: &str) -> Vec<Str
         .collect()
 }
 
+/// 命令路径白名单校验(纯函数;`allowed` 为空 = 未启用,直接通过)。
+///
+/// - **启用条件是原始列表非空**:其中不是规范化绝对路径的项无效;有效项为 0 时一律拒绝
+///   (宁可拒绝,不可静默退化为「不限制」)。
+/// - 匹配按路径分量(`Path::components()`):命令须等于某允许项或位于其目录之下。
+///   字符串前缀会误放行(`/opt/app` ↔ `/opt/application/x`),故不用。
+/// - 命令须为规范化的绝对路径:裸命令名(经 PATH 查找)与相对路径无法判定实际路径;
+///   含 `..` 或末尾斜杠的也不接受。
+/// - 词法比较:不解析符号链接、不展开 `~` 与环境变量、不支持通配符;
+///   Windows 不区分大小写,其余平台区分。
+pub fn validate_command_path(command: &str, allowed: &[String]) -> Result<(), String> {
+    if allowed.is_empty() {
+        return Ok(());
+    }
+    let roots: Vec<PathBuf> = allowed.iter().filter_map(|a| normalized_abs(a)).collect();
+    if roots.is_empty() {
+        return Err(format!(
+            "命令路径受限(allowed_command_paths 已配置 {} 项),但没有一项是合法的绝对路径,\
+             已拒绝所有经 API 新增服务或更换命令的操作。请把允许项改为绝对路径\
+             (不含 ..;不展开 ~ 与环境变量),或清空该列表以关闭限制",
+            allowed.len()
+        ));
+    }
+    let cmd = normalized_abs(command)
+        .filter(|_| !command.ends_with(['/', '\\']))
+        .ok_or_else(|| {
+            format!(
+                "命令路径受限(allowed_command_paths 已配置):命令 '{command}' 不是规范化的绝对路径。\
+                 裸命令名经 PATH 查找、相对路径按配置目录解析,无法判定实际路径;\
+                 也不接受含 .. 或末尾斜杠的写法。请改为绝对路径"
+            )
+        })?;
+    if !roots.iter().any(|root| is_same_or_under(&cmd, root)) {
+        let list = roots
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join("、");
+        return Err(format!(
+            "命令路径受限(allowed_command_paths 已配置):命令 '{}' 不在允许范围内。\
+             当前允许:{list}。如确需放行,请在 [daemon] allowed_command_paths 中追加其所在目录或完整路径",
+            cmd.display()
+        ));
+    }
+    Ok(())
+}
+
+/// 规范化的绝对路径:须 `is_absolute()` 且不含 `..` 段(`.` 与重复分隔符由
+/// `components()` 吸收,末尾斜杠被丢弃)。不合规返回 None。
+fn normalized_abs(p: &str) -> Option<PathBuf> {
+    let path = Path::new(p);
+    if !path.is_absolute() {
+        return None;
+    }
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        if matches!(c, Component::ParentDir) {
+            return None;
+        }
+        out.push(c.as_os_str());
+    }
+    Some(out)
+}
+
+/// `path == root` 或 `path` 位于 `root` 目录之下(按路径分量逐项比较)。
+fn is_same_or_under(path: &Path, root: &Path) -> bool {
+    let mut path = path.components();
+    root.components()
+        .all(|r| path.next().is_some_and(|c| component_eq(c, r)))
+}
+
+/// 路径分量相等比较:Windows 文件系统不区分大小写,其余平台区分。
+fn component_eq(a: Component, b: Component) -> bool {
+    let (a, b) = (a.as_os_str(), b.as_os_str());
+    if cfg!(windows) {
+        str::eq_ignore_ascii_case(&a.to_string_lossy(), &b.to_string_lossy())
+    } else {
+        a == b
+    }
+}
+
+/// `[daemon]` 鉴权与命令白名单的配置告警(纯函数,按键序/配置序输出,顺序确定)。
+///
+/// 调用方:`Config::validate`(reload 路径可见)与 `serve_with_shutdown`
+/// (启动路径的 validate 早于 tracing 初始化,须在日志就绪后补发一次)。
+pub fn daemon_auth_warnings(d: &DaemonConfig) -> Vec<String> {
+    let mut warns = Vec::new();
+    for a in d
+        .allowed_command_paths
+        .iter()
+        .filter(|a| normalized_abs(a).is_none())
+    {
+        warns.push(format!(
+            "[daemon] allowed_command_paths 中的 '{a}' 不是规范化的绝对路径,已忽略\
+             (须为绝对路径且不含 ..;不展开 ~ 与环境变量)"
+        ));
+    }
+    warns
+}
+
 impl Config {
     /// 解析 toml 字符串 + 规范化 + 校验(坏项跳过并 warn,不致命)。
     pub fn parse(s: &str) -> Result<Self, WardenError> {
@@ -513,6 +619,9 @@ impl Config {
         }
         if let Some(w) = crate::retention::retention_days_warning(self.daemon.log_retention_days) {
             tracing::warn!("[config] [daemon] {w}");
+        }
+        for w in daemon_auth_warnings(&self.daemon) {
+            tracing::warn!("[config] {w}");
         }
         for e in validate_config(self) {
             tracing::warn!("[config] [proxy] {e}");
@@ -756,6 +865,7 @@ restart = { mode = "unexpected", expected_exit_codes = [0, 130], max_retries = 5
         assert_eq!(cfg.daemon.api_bind, "127.0.0.1:8789");
         assert_eq!(cfg.daemon.data_dir, "./data");
         assert_eq!(cfg.daemon.log_retention_days, 0);
+        assert!(cfg.daemon.allowed_command_paths.is_empty());
     }
 
     #[test]
@@ -767,6 +877,7 @@ auth_token = "secret"
 data_dir = "/var/warden"
 log_dir = "/var/log/warden"
 log_retention_days = 14
+allowed_command_paths = ["/opt/app", "/usr/local/bin/tool"]
 
 [[service]]
 name = "a"
@@ -777,6 +888,125 @@ command = "/bin/true"
         assert_eq!(cfg.daemon.auth_token, "secret");
         assert_eq!(cfg.daemon.data_dir, "/var/warden");
         assert_eq!(cfg.daemon.log_retention_days, 14);
+        assert_eq!(
+            cfg.daemon.allowed_command_paths,
+            vec!["/opt/app".to_string(), "/usr/local/bin/tool".to_string()]
+        );
+    }
+
+    /// 测试用绝对路径(跨平台:Windows 上 `/x` 不是绝对路径,统一挂在临时目录下;
+    /// 统一成正斜杠,便于拼接与断言)。
+    fn abs(parts: &[&str]) -> String {
+        let mut p = std::env::temp_dir();
+        for x in parts {
+            p.push(x);
+        }
+        p.to_string_lossy().replace('\\', "/")
+    }
+
+    #[test]
+    fn validate_command_path_is_off_when_allowlist_empty() {
+        assert_eq!(validate_command_path("socat", &[]), Ok(()));
+        assert_eq!(validate_command_path("./relative/app", &[]), Ok(()));
+    }
+
+    /// 意图:目录项递归放行其下任意路径;文件项只放行该文件;末尾斜杠与重复分隔符归一化。
+    #[test]
+    fn validate_command_path_accepts_absolute_command_under_allowed_dir_or_file() {
+        let dir = abs(&["opt", "app"]);
+        let file = abs(&["opt", "app", "exe"]);
+        assert_eq!(
+            validate_command_path(
+                &abs(&["opt", "app", "bin", "x"]),
+                std::slice::from_ref(&dir)
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            validate_command_path(&dir, std::slice::from_ref(&dir)),
+            Ok(())
+        );
+        assert_eq!(
+            validate_command_path(&file, std::slice::from_ref(&file)),
+            Ok(())
+        );
+        assert!(validate_command_path(&abs(&["opt", "app", "other"]), &[file]).is_err());
+        assert_eq!(
+            validate_command_path(&format!("{dir}//bin/x"), &[format!("{dir}/")]),
+            Ok(())
+        );
+    }
+
+    /// 意图:按路径分量比较——`/opt/app` 不得连带放行 `/opt/application/x`(字符串前缀的经典错误)。
+    #[test]
+    fn validate_command_path_rejects_sibling_with_same_string_prefix() {
+        let dir = abs(&["opt", "app"]);
+        let err = validate_command_path(
+            &abs(&["opt", "application", "x"]),
+            std::slice::from_ref(&dir),
+        )
+        .unwrap_err();
+        assert!(err.contains("不在允许范围"), "{err}");
+        assert!(err.contains(&dir), "原因须列出当前允许项:{err}");
+    }
+
+    /// 意图:裸命令名、相对路径、空串、含 `..`、末尾斜杠——受限模式下路径无法判定,一律拒绝并说明。
+    #[test]
+    fn validate_command_path_rejects_non_absolute_or_unnormalized_command() {
+        let dir = abs(&["opt", "app"]);
+        for cmd in [
+            "socat".to_string(),
+            "./app".to_string(),
+            String::new(),
+            abs(&["opt", "app", "..", "etc", "x"]),
+            format!("{dir}/x/"),
+        ] {
+            let err = validate_command_path(&cmd, std::slice::from_ref(&dir)).unwrap_err();
+            assert!(err.contains("绝对路径"), "{cmd}: {err}");
+        }
+    }
+
+    /// 意图:允许项全部无效时不得退化为「不限制」——一律拒绝并说明(fail-closed)。
+    #[test]
+    fn validate_command_path_fails_closed_when_every_entry_is_invalid() {
+        let err = validate_command_path(&abs(&["opt", "app"]), &["relative".into(), String::new()])
+            .unwrap_err();
+        assert!(err.contains("没有一项是合法"), "{err}");
+    }
+
+    #[test]
+    fn daemon_auth_warnings_reports_invalid_allowlist_entries_only() {
+        let mut d = DaemonConfig::default();
+        assert!(daemon_auth_warnings(&d).is_empty());
+        d.allowed_command_paths = vec![
+            abs(&["opt", "app"]),
+            "relative".into(),
+            format!("{}/", abs(&["opt", "bin"])),
+        ];
+        let warns = daemon_auth_warnings(&d);
+        assert_eq!(
+            warns.len(),
+            1,
+            "末尾斜杠的允许项合法,只有 relative 应被告警:{warns:?}"
+        );
+        assert!(warns[0].contains("relative"), "{}", warns[0]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn validate_command_path_is_case_insensitive_on_windows() {
+        let dir = abs(&["OPT", "App"]);
+        assert_eq!(
+            validate_command_path(&abs(&["opt", "APP", "x"]), &[dir]),
+            Ok(())
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn validate_command_path_is_case_sensitive_outside_windows() {
+        let dir = abs(&["OPT", "App"]);
+        assert!(validate_command_path(&abs(&["opt", "App", "x"]), &[dir]).is_err());
     }
 
     #[test]
