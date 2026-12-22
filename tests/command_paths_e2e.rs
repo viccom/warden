@@ -83,6 +83,20 @@ fn allowlist(paths: &[String]) -> String {
     format!("allowed_command_paths = [{}]", items.join(", "))
 }
 
+/// 取错误响应 JSON 的 message 并归一斜杠方向:JSON 会再转义一层 `\\`,
+/// 且错误文案里的路径由 Path::display() 按平台分隔符输出(Windows 为 `\`)。
+fn message_slashes(body: &str) -> String {
+    let msg = serde_json::from_str::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| {
+            v.get("message")
+                .and_then(|m| m.as_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| body.to_string());
+    msg.replace('\\', "/")
+}
+
 /// 缺省不限制:经 API 可以登记任意命令(与旧版行为一致)。
 #[tokio::test]
 async fn allowlist_off_by_default_lets_api_register_any_command() {
@@ -115,9 +129,10 @@ async fn allowlist_rejects_disallowed_command_with_detailed_reason() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-    assert!(body.contains("命令路径受限"), "{body}");
-    assert!(body.contains(&outside), "原因须给出被检查的命令:{body}");
-    assert!(body.contains(&allowed), "原因须列出当前允许项:{body}");
+    let msg = message_slashes(&body);
+    assert!(msg.contains("命令路径受限"), "{msg}");
+    assert!(msg.contains(&outside), "原因须给出被检查的命令:{msg}");
+    assert!(msg.contains(&allowed), "原因须列出当前允许项:{msg}");
 
     let (status, body) = hit(
         &f.state,

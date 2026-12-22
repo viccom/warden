@@ -969,7 +969,11 @@ command = "/bin/true"
         )
         .unwrap_err();
         assert!(err.contains("不在允许范围"), "{err}");
-        assert!(err.contains(&dir), "原因须列出当前允许项:{err}");
+        // 错误文案里的路径由 Path::display() 按平台分隔符输出(Windows 为 \),dir 是 / 写法
+        assert!(
+            err.replace('\\', "/").contains(&dir),
+            "原因须列出当前允许项:{err}"
+        );
     }
 
     /// 意图:裸命令名、相对路径、空串、含 `..`、末尾斜杠——受限模式下路径无法判定,一律拒绝并说明。
