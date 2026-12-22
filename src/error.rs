@@ -39,6 +39,10 @@ pub enum WardenError {
     #[error("unauthorized")]
     Unauthorized,
 
+    /// 已认证但权限不足(如操作权限 token 访问须全功能 token 的端点)。
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -57,6 +61,7 @@ impl WardenError {
             ServiceNotFound(_) | NotFound(_) => ("not_found", StatusCode::NOT_FOUND),
             InvalidState(..) | Conflict(_) => ("conflict", StatusCode::CONFLICT),
             Unauthorized => ("unauthorized", StatusCode::UNAUTHORIZED),
+            Forbidden(_) => ("forbidden", StatusCode::FORBIDDEN),
             Config(_) => ("config", StatusCode::BAD_REQUEST),
             Io(_) | Toml(_) | Json(_) | Internal(_) => {
                 ("internal", StatusCode::INTERNAL_SERVER_ERROR)

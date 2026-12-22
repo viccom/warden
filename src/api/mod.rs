@@ -32,6 +32,8 @@ pub struct AppState {
     pub supervisor: Arc<Supervisor>,
     pub config_path: Option<PathBuf>,
     pub auth_token: Option<String>,
+    /// 操作权限 token(None/空 = 未配置):只读 + 启停既有服务,见 `auth::auth_middleware`。
+    pub operator_token: Option<String>,
     /// 命令路径白名单原文(空 = 不限制;`[daemon] allowed_command_paths`)。
     /// 仅服务 create / update(更换 command 时)校验,见 `config::validate_command_path`。
     pub allowed_command_paths: Vec<String>,
@@ -87,6 +89,8 @@ pub fn build_state(cfg: Config, config_path: Option<PathBuf>) -> AppState {
     } else {
         Some(cfg.daemon.auth_token.clone())
     };
+    // 空串按未配置:否则 `Authorization: Bearer `(空值)即可匹配出操作权限
+    let operator_token = cfg.daemon.operator_token.clone().filter(|t| !t.is_empty());
     #[cfg(feature = "reverse-proxy")]
     let proxy_shared = cfg
         .proxy
@@ -96,6 +100,7 @@ pub fn build_state(cfg: Config, config_path: Option<PathBuf>) -> AppState {
         supervisor,
         config_path,
         auth_token,
+        operator_token,
         allowed_command_paths: cfg.daemon.allowed_command_paths.clone(),
         version: crate::VERSION,
         title: cfg.daemon.title.clone(),

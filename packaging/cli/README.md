@@ -75,5 +75,9 @@ curl -X POST http://127.0.0.1:8789/api/v1/services/my-app/start
 默认只监听 `127.0.0.1`(仅本机可访问),此时 `auth_token` 留空是安全的。
 一旦把 `api_bind` 改成对外地址,**必须**设置 `auth_token` —— 能访问 API 就等于能在本机启停任意进程。
 
+token 一旦共享,就等于交出 warden 运行账号的权限:拿到 `auth_token` 的人能新增服务、以 warden 身份执行任意命令。
+需要给别人(或别的 agent)访问权时,配一个 `operator_token` 发出去 —— 它只能查看与启停既有服务,不能增删改;
+`auth_token` 自己留着(详见 `AGENT-GUIDE.md` §2.1 与 §7)。
+
 有问题先查 `logs/warden.log.<日期>`;常见故障(端口占用、中文乱码、服务反复重启等)对照
 `AGENT-GUIDE.md` §6 排障表。

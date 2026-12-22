@@ -34,6 +34,10 @@ pub struct DaemonConfig {
     pub api_bind: String,
     #[serde(default)]
     pub auth_token: String,
+    /// 操作权限 token:持有者只能查看状态/日志并启停既有服务,不能增删改服务、
+    /// 读写服务配置文件、reload、改反代/证书配置(须用 `auth_token`)。None/空 = 未配置。
+    #[serde(default)]
+    pub operator_token: Option<String>,
     #[serde(default = "default_data_dir")]
     pub data_dir: String,
     #[serde(default = "default_log_dir")]
@@ -103,6 +107,7 @@ impl Default for DaemonConfig {
         Self {
             api_bind: default_api_bind(),
             auth_token: String::new(),
+            operator_token: None,
             data_dir: default_data_dir(),
             log_dir: default_log_dir(),
             log_retention_days: 0,
@@ -576,6 +581,22 @@ fn component_eq(a: Component, b: Component) -> bool {
 /// (启动路径的 validate 早于 tracing 初始化,须在日志就绪后补发一次)。
 pub fn daemon_auth_warnings(d: &DaemonConfig) -> Vec<String> {
     let mut warns = Vec::new();
+    if d.operator_token.as_deref() == Some("") {
+        warns.push("[daemon] operator_token 为空字符串:按未配置处理".into());
+    }
+    if let Some(operator) = d.operator_token.clone().filter(|t| !t.is_empty()) {
+        if d.auth_token.is_empty() {
+            warns.push(
+                "[daemon] auth_token 为空:鉴权未启用,operator_token 不生效(所有请求均视为全功能)"
+                    .into(),
+            );
+        } else if operator == d.auth_token {
+            warns.push(
+                "[daemon] operator_token 与 auth_token 相同:该 token 按全功能处理,操作权限限制不生效;请换一个不同的随机值"
+                    .into(),
+            );
+        }
+    }
     for a in d
         .allowed_command_paths
         .iter()
@@ -865,6 +886,7 @@ restart = { mode = "unexpected", expected_exit_codes = [0, 130], max_retries = 5
         assert_eq!(cfg.daemon.api_bind, "127.0.0.1:8789");
         assert_eq!(cfg.daemon.data_dir, "./data");
         assert_eq!(cfg.daemon.log_retention_days, 0);
+        assert_eq!(cfg.daemon.operator_token, None);
         assert!(cfg.daemon.allowed_command_paths.is_empty());
     }
 
@@ -874,6 +896,7 @@ restart = { mode = "unexpected", expected_exit_codes = [0, 130], max_retries = 5
 [daemon]
 api_bind = "0.0.0.0:9999"
 auth_token = "secret"
+operator_token = "oper"
 data_dir = "/var/warden"
 log_dir = "/var/log/warden"
 log_retention_days = 14
@@ -886,6 +909,7 @@ command = "/bin/true"
         let cfg = Config::parse(toml).unwrap();
         assert_eq!(cfg.daemon.api_bind, "0.0.0.0:9999");
         assert_eq!(cfg.daemon.auth_token, "secret");
+        assert_eq!(cfg.daemon.operator_token.as_deref(), Some("oper"));
         assert_eq!(cfg.daemon.data_dir, "/var/warden");
         assert_eq!(cfg.daemon.log_retention_days, 14);
         assert_eq!(
@@ -990,6 +1014,32 @@ command = "/bin/true"
             "末尾斜杠的允许项合法,只有 relative 应被告警:{warns:?}"
         );
         assert!(warns[0].contains("relative"), "{}", warns[0]);
+    }
+
+    /// 意图:token 配置的三种疏漏各出一条告警——operator 为空串、与 auth_token 相同、
+    /// auth_token 为空(此时没有鉴权,operator 不生效);配置正常时不出告警。
+    #[test]
+    fn daemon_auth_warnings_reports_token_misconfiguration() {
+        let mut d = DaemonConfig::default();
+        assert!(daemon_auth_warnings(&d).is_empty(), "都未配置:无告警");
+        d.auth_token = "admin".into();
+        d.operator_token = Some("oper".into());
+        assert!(daemon_auth_warnings(&d).is_empty(), "配置正常:无告警");
+
+        d.operator_token = Some(String::new());
+        let warns = daemon_auth_warnings(&d);
+        assert_eq!(warns.len(), 1, "{warns:?}");
+        assert!(warns[0].contains("空字符串"), "{}", warns[0]);
+
+        d.operator_token = Some("admin".into());
+        let warns = daemon_auth_warnings(&d);
+        assert_eq!(warns.len(), 1, "{warns:?}");
+        assert!(warns[0].contains("相同"), "{}", warns[0]);
+
+        d.auth_token = String::new();
+        let warns = daemon_auth_warnings(&d);
+        assert_eq!(warns.len(), 1, "{warns:?}");
+        assert!(warns[0].contains("不生效"), "{}", warns[0]);
     }
 
     #[cfg(windows)]

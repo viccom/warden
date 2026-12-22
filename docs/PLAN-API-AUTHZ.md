@@ -1,6 +1,6 @@
 # 实施方案:API 鉴权角色(操作权限 token)+ 命令路径白名单
 
-> **状态**:**实施中(2026-12-22)**。checkbox 记录 TDD 过程;实施偏差见文末「实施记录」。
+> **状态**:**已实施完成(2026-12-22)**,双形态 fmt/clippy/test 全绿 + 真实二进制冒烟 22 项通过。checkbox 记录 TDD 过程;偏差与教训见文末「实施记录」。
 > **日期**:2026-12-22
 > **验证门槛**(CLAUDE.md):每步 `cargo fmt --all --check` + `cargo clippy --all-targets --jobs 6 -- -D warnings` + `cargo test --jobs 6` 三项全绿,默认 feature 与 `--no-default-features` 两形态;改到发行包内容另跑 `./scripts/package-cli-dist.sh --bin-dir target/release --platform linux-x86_64 --out /tmp/pkg`。
 
@@ -94,8 +94,8 @@ auth_token     = "…"                                # 全功能 token(语义�
 ## TDD 步骤
 
 - [x] 1. 命令路径白名单:失败测试(单测 + e2e)→ 实现(`config.rs` / `api/mod.rs` / `routes_service.rs`)→ 门禁 → 提交
-- [ ] 2. 操作权限 token:失败测试(单测 + e2e 全路由矩阵)→ 实现(`config.rs` / `auth.rs` / `error.rs` / `api/mod.rs` / `lib.rs`)→ 门禁 → 提交
-- [ ] 3. 文档:AGENT-GUIDE、DESIGN、README、packaging README、示例/demo 配置、ROADMAP;发行包验证
+- [x] 2. 操作权限 token:失败测试(单测 + e2e 全路由矩阵)→ 实现(`config.rs` / `auth.rs` / `error.rs` / `api/mod.rs` / `lib.rs`)→ 门禁 → 提交
+- [x] 3. 文档:AGENT-GUIDE、DESIGN、README、packaging README、示例/demo 配置、ROADMAP;发行包验证
 
 ## 测试矩阵
 
@@ -133,6 +133,41 @@ e2e 安全约束:凡会触达写端点的用例,`build_state` 必须显式传入
 - 新字段属启动期配置,改动需重启 daemon,`config/reload` 不重读本段。
 - 操作权限可读日志与反代/证书只读面板(`renew_command` 字符串可见;`GET /proxy/cert` 会触发一次 `lego --version` 探测,有 30s 缓存)。
 
-## 实施记录
+## 实施记录(2026-12-22)
 
-(实施完成后补)
+两步各自先写失败测试、确认红灯后再实现:白名单(桩返回 `Ok` 时 5 个单测 + 3 个 e2e 失败)、
+操作权限(token 字段尚不存在时 2 个 e2e + 2 个单测失败)。两项功能各一个原子提交,日志保留清理先行单独提交。
+
+**偏差与教训**
+
+1. 用闭包过滤空 token(`|t: &Option<String>| t.as_deref().filter(..)`)时返回借用触发生命周期推断失败,
+   改为独立函数 `configured_token`;e2e 里构造用例的闭包同理改为嵌套函数。
+2. e2e 里"路径不规整"的变体(末尾斜杠、空段)在路由层就不匹配——返 404 且不经过中间件,
+   所以改由 `operator_allowed` 的单测矩阵覆盖;e2e 只保留路由可匹配的端点。
+3. 门禁命令把 clippy 输出接进 `tail` 会掩盖非零退出码:白名单提交时一度"测试全绿、clippy 红灯"而链路未中断
+   (`cloned_ref_to_slice_refs` 出在新 e2e 里)。之后一律显式取 clippy 退出码。
+4. 冒烟脚本在命令替换的子 shell 里启动实例,`PIDS` 数组没传回父进程,`trap` 清理未生效——残留的 6 个临时实例
+   (均无托管服务、随机端口)已按 exe 路径逐个核对后终止,生产实例未受影响。以后在父 shell 记录 PID。
+
+**验证**
+
+- `cargo fmt --all --check` / `cargo clippy --all-targets --jobs 6 -- -D warnings` / `cargo test --jobs 6`:
+  默认形态 **264 passed**、`--no-default-features` 形态 **185 passed**,均 0 failed。
+- release 构建 + 真实二进制冒烟(临时实例、随机端口)22 项:不配新字段时行为不变;操作权限的放行与拒绝;
+  403 为 JSON 且被拒请求不改配置文件;白名单外的命令 400 且原因含命令与允许项;配置疏漏的启动告警可见。
+- `./scripts/package-cli-dist.sh --bin-dir target/release --platform linux-x86_64` 退出码 0,包内文档与示例配置已含新字段。
+
+**未覆盖**
+
+- Windows:路径大小写不敏感分支的单测(`#[cfg(windows)]`)只在 CI 运行;本地只验 Linux。
+- desktop crate 本机无法编译(缺 GTK,既有环境缺口),由 CI 覆盖。
+- `.github/workflows/release.yml` 的发包步骤只在打 tag 时执行,未本地验证。
+- **尚未 push**;推送后须跟踪 CI(windows + ubuntu)到终态。
+
+**待授权 / 未做**
+
+- CLAUDE.md「常见流程 → 新增 API 端点」应补一句:新端点默认仅全功能 token 可用,需对操作权限开放时更新
+  `operator_allowed` 放行表与单测矩阵。(修改 CLAUDE.md 需用户授权,本次未动。)
+- 常数时间比较(D11)、UI 按角色隐藏按钮、审计中的真实来源 IP。
+
+**部署状态**:尚未上线。上线步骤见「发布与回滚」。

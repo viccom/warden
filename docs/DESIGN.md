@@ -348,6 +348,8 @@ pub struct LogHub {
 
 路由前缀 `/api/v1`。handler 返 `Result<Json<T>, WardenError>`,由 `IntoResponse` 统一转错误响应。
 
+**鉴权与角色**(`src/api/auth.rs`):`auth_token` = 全功能;可选 `operator_token` = 操作权限(只读 + 启停既有服务)。角色识别与放行判定都是纯函数,放行表显式列举、**默认拒绝**——新端点默认仅全功能 token 可用,须在 `operator_allowed` 登记并补单测矩阵,才对操作权限开放。操作权限越权返 `403`(`WardenError::Forbidden`),token 无效返 `401`(纯文本)。未配置 `operator_token` 时行为与只有 `auth_token` 时一致。方案与决策点见 [`PLAN-API-AUTHZ.md`](./PLAN-API-AUTHZ.md)。
+
 | Method | Path | 说明 |
 |---|---|---|
 | GET | `/` | 内置 Web UI 单页(状态/日志/CRUD/配置编辑/反向代理管理/站点直达) |
@@ -385,6 +387,7 @@ pub struct LogHub {
 [daemon]
 api_bind      = "127.0.0.1:8789"
 auth_token    = "warden-secret-change-me"   # 留空 "" 则不鉴权
+# operator_token = "…"                       # 操作权限 token:只读 + 启停既有服务,不能增删改(缺省无)
 data_dir      = "./data"
 log_dir       = "./logs"
 # log_retention_days = 14                      # 日志保留天数(0 = 不清理;启用时最小 2;改动需重启)

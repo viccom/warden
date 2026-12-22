@@ -140,6 +140,7 @@ warden **不做任何变量展开**(`%VAR%` / `$VAR` 原样传递,Windows 的 `%
 |---|---|---|---|
 | `api_bind` | string | `127.0.0.1:8789` | HTTP API + Web UI 监听地址;`0.0.0.0:8789` 表示对外 |
 | `auth_token` | string | `""` | 非空则启用 `Authorization: Bearer <token>` 鉴权;空 = 不鉴权 |
+| `operator_token` | string? | 无 | 操作权限 token:持有者只能查看服务列表/状态/metrics/日志与反代、证书的只读面板,并启停**既有**服务(单服务 start/stop/restart、start-all/stop-all、组启停)。**不能**增删改服务、读写服务配置文件、`get_config`、reload、改反代/证书配置——这些须 `auth_token`,否则返 `403`。缺省无 = 不启用(行为与旧版一致);空串按未配置;与 `auth_token` 相同时按全功能(启动告警)。**改动需重启 daemon 生效**。见 §7 |
 | `data_dir` | string | `./data` | 被监护进程日志落盘根(`<data_dir>/logs/<服务名>/<日期>.log`);置空串 = 不落盘(仅内存) |
 | `log_dir` | string | `./logs` | warden 自身日志目录(按日滚动 `warden.log.<YYYY-MM-DD>`) |
 | `log_retention_days` | int | `0` | 日志保留天数:`0` = 不清理。启用后启动时与每 6 小时删除文件名日期不晚于「今天 − N 天」的轮转日志(保留最近 N 天;仅匹配 `<data_dir>/logs/<服务>/<YYYY-MM-DD>.log`、`<log_dir>/warden.log.<日期>`、`<log_dir>/proxy-access.log.<日期>`)。未带日期或命名不符的文件永不删除,最近 24 小时内修改过的文件跳过;最小 `2`(配 `1` 按 2 执行并告警)。**改动需重启 daemon 生效(同其他 `[daemon]` 启动期字段,`config/reload` 不重读本段)** |
@@ -292,9 +293,10 @@ warden [--config <path>] <COMMAND>
 ### 4.1 通用约定
 
 - 基址:`http://<api_bind>`(缺省 `http://127.0.0.1:8789`),业务端点前缀 `/api/v1`
-- 鉴权:`Authorization: Bearer <daemon.auth_token>`;`auth_token` 为空时全部放行
+- 鉴权:`Authorization: Bearer <daemon.auth_token>`(全功能)或 `Bearer <daemon.operator_token>`(操作权限:只读 + 启停既有服务,见 §2.1);`auth_token` 为空时全部放行
 - **白名单**(无需 token):`GET /`(Web UI 页面)、`GET /api/v1/health`
 - 鉴权失败:`401` + **纯文本** body `invalid or missing token`(不是 JSON,勿盲目解析)
+- 权限不足(操作权限 token 访问了须全功能 token 的端点):`403` + JSON `{\"error\":\"forbidden\",\"message\":\"forbidden: 操作权限 token 不能执行此操作…\"}`
 - 其余 API 错误统一 JSON:`{"error": "<slug>", "message": "<中文/英文描述>"}`
   - 例外:路径不存在(如 `POST /api/v1/services/x/typo`)返回**空 body 的 404**;
     反向代理自身的错误页(421/502/503)是 HTML,不是 JSON
@@ -412,6 +414,8 @@ data: {"stream":"stdout","level":"unknown","ts":"2026-09-20T06:58:41.637414369Z"
 | 400 | `config` | `config error: 配置文件中不存在服务 'ghost' 的条目` | 该服务未注册:PUT 只改已存在的条目,新增用 `POST /services` |
 | 400 | `config` | `config error: 路由 'x:8080':host 禁端口...` | 去掉端口/路径,host 只能是域名 |
 | 401 | —(纯文本) | `invalid or missing token` | 加 `Authorization: Bearer <token>` |
+| 403 | `forbidden` | `forbidden: 操作权限 token 不能执行此操作(仅支持查看状态/日志与启停既有服务):POST /api/v1/services` | 用的是 `operator_token`:增删改、配置文件读写、reload、反代/证书写操作须换 `auth_token` |
+| 400 | `config` | `config error: 命令路径受限(allowed_command_paths 已配置):命令 '…' 不在允许范围内。当前允许:…` | 按 `message` 改为绝对路径,或把其所在目录追加进允许项(见 §2.1) |
 | 404 | `not_found` | `service not found: nope` | 核对服务名(`GET /services` 取全量) |
 | 404 | `not_found` | `service not found: x 未配置 config_file` | 先 PUT 服务配置补 `config_file` |
 | 409 | `conflict` | `service 'x' 当前为「running」无法删除,请先停止` | 先 `stop` 再 `DELETE` |
@@ -549,6 +553,7 @@ kill -TERM <warden_pid>      # Linux;Windows 服务模式: sc stop warden;前台
 | 反复重启后进 `failed` | 退避窗口内超过 `max_retries`(熔断) | 修根因 → `POST .../start`;或按需调大 `max_retries`/`restart_window_secs` |
 | 子进程自升级后被 warden 反复重启 | 旧进程主动 exit 被视作崩溃 | `restart.mode = "unexpected"` + `expected_exit_codes = [0]` |
 | API 返 401 | `auth_token` 已配置但请求没带/带错 | 加 `Authorization: Bearer <token>`;401 是纯文本不是 JSON |
+| API 返 403,`message` 含"操作权限 token" | 用的是 `operator_token`,该端点须全功能权限(增删改、配置文件读写、reload、反代/证书写操作) | 换 `auth_token`;需要发给别人用时按 §7 只发 `operator_token` |
 | 新增/修改服务返 400,`message` 含"命令路径受限" | `[daemon] allowed_command_paths` 已配置:命令不是规范化的绝对路径,或不在允许范围内 | 按 `message` 提示处理:改为绝对路径,或把其所在目录追加进允许项;清空列表即关闭限制(属启动期配置,改后需重启 daemon) |
 | 反代访问返 421 | Host 未命中任何路由(域名/子域拼写不符) | `GET /api/v1/proxy` 看 `routes`;auto 路由要求目标服务 `proxy = true` 且有 `ui_url` |
 | 反代访问返 503 / 502 | 目标服务未运行 / 服务未配 `ui_url` | 启动服务;或在 `[[service]]` 补 `ui_url` |
@@ -572,6 +577,14 @@ kill -TERM <warden_pid>      # Linux;Windows 服务模式: sc stop warden;前台
   原权限丢失、新文件按 umask 落成 `0664`,每次 CRUD 都会把权限打回去——现已修复,
   无需再手工 `chmod`;**旧版本部署升级后建议手工确认一次**(`stat -c '%a' ~/.config/warden/services.toml`)。
 - Web UI 页面本身在白名单(未鉴权可打开),但页面内所有操作都需要 token(浏览器里粘贴填写)。
+- **token 一旦共享,等于交出 warden 运行账号的全部权限**:API 能新增服务并以 warden 身份执行任意命令,
+  还能读到各服务 `environment` 里的下游凭据。要把访问权发给别人(或别的 agent),发 `operator_token`
+  ——它只能查看与启停既有服务,不能定义任何新的程序;`auth_token` 自己留着。
+- **`operator_token` 的边界**:不能增删改服务、不能读写服务配置文件、不能 reload、不能改反代/证书配置;
+  能读日志与反代/证书的只读面板(日志里可能带凭据;`renew_command` 字符串可见;
+  `GET /proxy/cert` 会触发一次 `lego --version` 探测,有 30s 缓存)。操作权限在 Web UI 里点编辑/保存会
+  看到 `HTTP 403`,按钮不会自动隐藏。
+- 两个 token 都明文存放于配置文件,比较不是常数时间的(已知限制)。
 - **`allowed_command_paths` 只是防误操作的围栏,不是安全边界**:放行解释器(`python3`、`node`)或 shell 脚本后,
   `args` 与 `environment` 不受约束,仍可执行任意代码。它能挡住"从 `/tmp` 之类的位置登记程序"这类失误。
 - `alert_webhook` 只发不收,注意目标端鉴权;URL 里不要内嵌凭据(会出现在配置文件中)。
@@ -601,11 +614,13 @@ kill -TERM <warden_pid>      # Linux;Windows 服务模式: sc stop warden;前台
 1. **不要在 daemon 运行时直接编辑 `config/services.toml`**:API 的写回会覆盖你的改动。要手改就先停 daemon,
    或改完立刻 `POST /api/v1/config/reload`(且不要与并发 API 写操作交叉)。
 2. **不要只看退出码判断 `warden run` 是否成功**:配置错误时退出码是 0(见 §3)。
-3. **不要把 401 当 JSON 解析**(纯文本);反之 400/404/409/500 是 JSON。
+3. **不要把 401 当 JSON 解析**(纯文本);反之 400/403/404/409/500 是 JSON。
 4. **不要假设 `stop` 是瞬间的**:先 `stop`,轮询状态变 `stopped`(最多等 `graceful_timeout_secs` + 2s)再 `DELETE`。
 5. **不要用 `last_exit` 判断"服务是否正常"**:`last_exit = null` 也可能是"从未自然退出"的正常服务。
 6. **不要直接改 `data_dir`/`log_dir` 下正在写的日志文件**(只读)。
 7. **删除操作不可逆**(配置文件条目真删);删除前先 `GET .../config` 备份 JSON。
+8. **拿到 403 不要重试**:它表示当前 token 权限不足(用的是 `operator_token`),重试不会变成功;
+   增删改、配置文件读写、reload 等操作须换 `auth_token`(见 §7)。
 
 **验收清单(每类动作后的确认命令)**
 

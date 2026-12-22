@@ -13,6 +13,7 @@
 [daemon]
 api_bind      = "127.0.0.1:8789"          # HTTP API 监听地址
 auth_token    = "warden-secret-change-me" # Bearer 鉴权 token;留空 "" 则不鉴权
+# operator_token = "change-me-operator-token"  # 操作权限 token(可选):只能查看与启停既有服务,不能增删改
 data_dir      = "./data"                  # 运行数据根目录(LogHub 落盘等)
 log_dir       = "./logs"                  # warden 自身日志目录(按日滚动)
 # title        = "rs-iot 现场监护"        # 桌面版窗口/标题栏名称(可选;CLI 忽略)
