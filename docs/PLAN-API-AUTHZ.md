@@ -72,7 +72,7 @@ auth_token     = "…"                                # 全功能 token(语义�
 
 - 操作权限访问须全功能的端点:`403` + JSON(`WardenError::Forbidden`)。`401` 保持纯文本 `invalid or missing token`(既有契约,不改)。
 - 路径检查不通过:`400` + JSON,`message` 给出命令、不通过的原因、当前允许项、如何放行。
-- 配置告警抽成纯函数 `daemon_auth_warnings`:`Config::validate` 记一次(reload 可见),`serve_with_shutdown` 再记一次——启动路径的 `validate` 早于 tracing 初始化,否则启动时不可见。
+- 配置告警抽成纯函数 `daemon_auth_warnings`:`serve_with_shutdown`(启动路径唯一入口)与 `routes_service::reload`(reload 可见)各记一次;不放在 `Config::validate`——反代面板/证书探测会反复 `Config::load` 重读配置,放 validate 会每次刷屏,桌面版启动也会 validate + serve 各发一遍。
 
 ## 决策点
 

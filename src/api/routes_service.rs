@@ -328,6 +328,14 @@ pub async fn reload(State(st): State<AppState>) -> WResult<impl IntoResponse> {
     let cfg = {
         let _edit = lock(&st.config_edit_lock);
         let cfg = config::Config::load(st.config_path.as_deref())?;
+        // [daemon] 启动期字段的配置疏漏告警(这些字段 reload 不重读,但仍让现场可见;
+        // 启动路径由 serve_with_shutdown / spawn_log_retention 记录)
+        if let Some(w) = crate::retention::retention_days_warning(cfg.daemon.log_retention_days) {
+            tracing::warn!("[config] [daemon] {w}");
+        }
+        for w in config::daemon_auth_warnings(&cfg.daemon) {
+            tracing::warn!("[config] {w}");
+        }
         // [proxy] 段热同步(P5):显式路由/domain/preserve_host 免重启生效;
         // 监听地址与证书路径的变更仍需重启(引擎 task 启动期绑定)。
         #[cfg(feature = "reverse-proxy")]

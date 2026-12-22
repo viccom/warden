@@ -577,20 +577,21 @@ fn component_eq(a: Component, b: Component) -> bool {
 
 /// `[daemon]` 鉴权与命令白名单的配置告警(纯函数,按键序/配置序输出,顺序确定)。
 ///
-/// 调用方:`Config::validate`(reload 路径可见)与 `serve_with_shutdown`
-/// (启动路径的 validate 早于 tracing 初始化,须在日志就绪后补发一次)。
+/// 调用方:`serve_with_shutdown`(启动路径,唯一一次)与 `routes_service::reload`
+/// (reload 时可见);不放在 `Config::validate`,避免反代面板/证书探测等每次重读
+/// 配置都重复刷屏,也避免桌面版启动时 validate 与 serve 各发一遍。
 pub fn daemon_auth_warnings(d: &DaemonConfig) -> Vec<String> {
     let mut warns = Vec::new();
     if d.operator_token.as_deref() == Some("") {
         warns.push("[daemon] operator_token 为空字符串:按未配置处理".into());
     }
-    if let Some(operator) = d.operator_token.clone().filter(|t| !t.is_empty()) {
+    if let Some(operator) = d.operator_token.as_deref().filter(|t| !t.is_empty()) {
         if d.auth_token.is_empty() {
             warns.push(
                 "[daemon] auth_token 为空:鉴权未启用,operator_token 不生效(所有请求均视为全功能)"
                     .into(),
             );
-        } else if operator == d.auth_token {
+        } else if operator == d.auth_token.as_str() {
             warns.push(
                 "[daemon] operator_token 与 auth_token 相同:该 token 按全功能处理,操作权限限制不生效;请换一个不同的随机值"
                     .into(),
@@ -638,12 +639,9 @@ impl Config {
         for w in env_value_warnings(&self.daemon.env, "[daemon] env") {
             tracing::warn!("[config] {w}");
         }
-        if let Some(w) = crate::retention::retention_days_warning(self.daemon.log_retention_days) {
-            tracing::warn!("[config] [daemon] {w}");
-        }
-        for w in daemon_auth_warnings(&self.daemon) {
-            tracing::warn!("[config] {w}");
-        }
+        // 注意:`daemon_auth_warnings` 与 `retention_days_warning` 不在此处记录——
+        // 反代面板/证书探测会反复 `Config::load` 重读本文件,放这里会每次刷屏;
+        // 改由启动路径(serve_with_shutdown / spawn_log_retention)与 reload 各记一次。
         for e in validate_config(self) {
             tracing::warn!("[config] [proxy] {e}");
         }

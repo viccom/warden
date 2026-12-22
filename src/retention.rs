@@ -14,7 +14,7 @@ use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use chrono::{Days, Local, NaiveDate};
+use chrono::{Days, Local, NaiveDate, Utc};
 use tokio_util::sync::CancellationToken;
 
 /// 启用时的最小保留天数(1 天会把昨天的日志也删掉,过于激进)。
@@ -45,8 +45,9 @@ fn effective_retention_days(configured: u32) -> Option<u32> {
 }
 
 /// 配置值被钳制时的告警文案;未启用或无需钳制返回 None。
-/// 纯函数:`Config::validate`(reload 时可见)与 `spawn_log_retention`
-/// (启动路径 tracing 已初始化)共用。
+/// 纯函数:`spawn_log_retention`(启动路径唯一一次)与 `routes_service::reload`
+/// (reload 时可见)共用;不放在 `Config::validate`,避免反代面板/证书探测等
+/// 每次重读配置都重复刷屏。
 pub(crate) fn retention_days_warning(configured: u32) -> Option<String> {
     let days = effective_retention_days(configured)?;
     (days > configured)
@@ -66,12 +67,17 @@ struct PurgeReport {
 
 /// 清理一轮:删除文件名日期不晚于「今天 - retention_days」的日志。
 ///
-/// `today` 由调用方注入(测试可确定);`data_dir`/`log_dir` 传 None 表示
-/// 该侧未启用(空串配置语义:不落盘/不写文件日志)。仅清理、不创建目录。
+/// 两类的文件名日期时区不同,截止日分开计算:
+/// - 服务日志(`RollingFile`,`logs.rs` 用 `Local::now()`)按 `today_local`;
+/// - warden 自身滚动日志(`tracing-appender` 用 UTC 文件名)按 `today_utc`。
+///
+/// `today_local`/`today_utc` 由调用方注入(测试可确定);`data_dir`/`log_dir`
+/// 传 None 表示该侧未启用(空串配置语义:不落盘/不写文件日志)。仅清理、不创建目录。
 fn purge_expired_logs(
     data_dir: Option<&Path>,
     log_dir: Option<&Path>,
-    today: NaiveDate,
+    today_local: NaiveDate,
+    today_utc: NaiveDate,
     retention_days: u32,
 ) -> PurgeReport {
     let mut report = PurgeReport::default();
@@ -79,7 +85,10 @@ fn purge_expired_logs(
         return report;
     };
     // 配置笔误(天数超出 NaiveDate 可表示范围)不得 panic
-    let Some(cutoff) = today.checked_sub_days(Days::new(u64::from(days))) else {
+    let (Some(cutoff_local), Some(cutoff_utc)) = (
+        today_local.checked_sub_days(Days::new(u64::from(days))),
+        today_utc.checked_sub_days(Days::new(u64::from(days))),
+    ) else {
         report
             .errors
             .push(format!("log_retention_days={days} 超出日期范围,跳过清理"));
@@ -87,13 +96,13 @@ fn purge_expired_logs(
     };
     let now = SystemTime::now();
     if let Some(data_dir) = data_dir {
-        purge_service_logs(&data_dir.join("logs"), cutoff, now, &mut report);
+        purge_service_logs(&data_dir.join("logs"), cutoff_local, now, &mut report);
     }
     if let Some(log_dir) = log_dir {
         purge_dated_files(
             log_dir,
             LogNameKind::WardenRolling,
-            cutoff,
+            cutoff_utc,
             now,
             &mut report,
         );
@@ -110,7 +119,7 @@ pub(crate) fn spawn_log_retention(
     shutdown: CancellationToken,
 ) -> Option<tokio::task::JoinHandle<()>> {
     let days = effective_retention_days(configured_days)?;
-    // 启动路径的 Config::validate 早于 tracing 初始化,钳制告警在此(已有订阅者)补发
+    // 启动路径的配置告警统一在日志就绪后发出(不放 Config::validate,避免重读配置刷屏)
     if let Some(w) = retention_days_warning(configured_days) {
         tracing::warn!("[logs] {w}");
     }
@@ -132,10 +141,12 @@ pub(crate) fn spawn_log_retention(
             tokio::select! {
                 _ = shutdown.cancelled() => break,
                 _ = tick.tick() => {
+                    let now = Local::now();
                     let report = purge_expired_logs(
                         data.as_deref(),
                         logs.as_deref(),
-                        Local::now().date_naive(),
+                        now.date_naive(),
+                        now.with_timezone(&Utc).date_naive(),
                         days,
                     );
                     if report.removed > 0 {
@@ -272,19 +283,37 @@ fn is_active_file(meta: &Metadata, now: SystemTime) -> bool {
 ///
 /// 其他名字(未带日期、命名不符、日期非法、带压缩后缀等)返回 None → 永不删除。
 fn parse_dated_log_name(name: &str, kind: LogNameKind) -> Option<NaiveDate> {
-    const DATE_FMT: &str = "%Y-%m-%d";
     match kind {
         LogNameKind::ServiceDaily => {
             let stem = name.strip_suffix(".log")?;
-            NaiveDate::parse_from_str(stem, DATE_FMT).ok()
+            parse_canonical_iso_date(stem)
         }
         LogNameKind::WardenRolling => {
             let tail = name
                 .strip_prefix("warden.log.")
                 .or_else(|| name.strip_prefix("proxy-access.log."))?;
-            NaiveDate::parse_from_str(tail, DATE_FMT).ok()
+            parse_canonical_iso_date(tail)
         }
     }
+}
+
+/// 严格解析 `YYYY-MM-DD`:chrono 的 `%m`/`%d`/`%Y` 解析较宽松(接受 1 位月日、
+/// 带符号年份),而 warden 只生成定长 10 字节零填充格式;先按字节形状筛选,
+/// 再 round-trip 校验,保证宁可不删。
+fn parse_canonical_iso_date(s: &str) -> Option<NaiveDate> {
+    let b = s.as_bytes();
+    if b.len() != 10 || b[4] != b'-' || b[7] != b'-' {
+        return None;
+    }
+    if !b
+        .iter()
+        .enumerate()
+        .all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
+    {
+        return None;
+    }
+    let date = NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()?;
+    (date.format("%Y-%m-%d").to_string() == s).then_some(date)
 }
 
 #[cfg(test)]
@@ -376,6 +405,23 @@ mod tests {
             parse_dated_log_name("2026-12-08.txt", LogNameKind::ServiceDaily),
             None
         );
+        // chrono 的 %m/%d/%Y 解析较宽松(接受 1 位/带符号年份);必须只认严格 YYYY-MM-DD
+        for bad in [
+            "2026-1-1.log",
+            "2026-12-8.log",
+            "+2026-12-08.log",
+            "-0001-01-01.log",
+        ] {
+            assert_eq!(
+                parse_dated_log_name(bad, LogNameKind::ServiceDaily),
+                None,
+                "{bad} 不是 warden 生成格式,不得删除"
+            );
+        }
+        assert_eq!(
+            parse_dated_log_name("warden.log.2026-1-1", LogNameKind::WardenRolling),
+            None
+        );
     }
 
     /// 意图:删除边界 = 文件名日期 <= 今天-14(账龄满 14 天),未带日期文件原样保留。
@@ -402,7 +448,7 @@ mod tests {
         write_file(&logs.join("vl-gateway.log"), "undated keep", OLD);
 
         let today = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
-        let report = purge_expired_logs(Some(&data), Some(&logs), today, 14);
+        let report = purge_expired_logs(Some(&data), Some(&logs), today, today, 14);
 
         assert_eq!(report.removed, 4);
         assert!(report.errors.is_empty(), "{:?}", report.errors);
@@ -414,6 +460,38 @@ mod tests {
         assert!(data.join("logs/svc-a/latest.log").exists());
         assert!(logs.join("warden.log.2026-12-09").exists());
         assert!(logs.join("vl-gateway.log").exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// 意图:服务日志文件名是本地日期,warden/proxy 滚动日志文件名是 UTC 日期
+    /// (tracing-appender);本地已跨日而 UTC 尚未跨日时,不得按本地截止日提前删 warden 日志。
+    #[test]
+    fn purge_uses_local_today_for_service_logs_and_utc_today_for_warden_logs() {
+        let root = temp_root("tz");
+        let data = root.join("data");
+        let logs = root.join("logs");
+        write_file(&data.join("logs/svc/2026-12-08.log"), "local expired", OLD);
+        write_file(&data.join("logs/svc/2026-12-09.log"), "local kept", OLD);
+        write_file(&logs.join("warden.log.2026-12-07"), "utc expired", OLD);
+        write_file(&logs.join("warden.log.2026-12-08"), "utc kept", OLD);
+        write_file(
+            &logs.join("proxy-access.log.2026-12-07"),
+            "utc expired",
+            OLD,
+        );
+        // 本地 12-22 00:30(CST +0800,UTC 仍是 12-21):本地 cutoff=12-08,UTC cutoff=12-07
+        let today_local = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
+        let today_utc = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        let report = purge_expired_logs(Some(&data), Some(&logs), today_local, today_utc, 14);
+
+        assert_eq!(report.removed, 3, "{:?}", report.errors);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(!data.join("logs/svc/2026-12-08.log").exists());
+        assert!(data.join("logs/svc/2026-12-09.log").exists());
+        assert!(!logs.join("warden.log.2026-12-07").exists());
+        assert!(logs.join("warden.log.2026-12-08").exists());
+        assert!(!logs.join("proxy-access.log.2026-12-07").exists());
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -448,7 +526,7 @@ mod tests {
         write_file(&logs.join("proxy-access.log.2026-01-01"), "expired", OLD);
 
         let today = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
-        let report = purge_expired_logs(Some(&data), Some(&logs), today, 14);
+        let report = purge_expired_logs(Some(&data), Some(&logs), today, today, 14);
 
         assert_eq!(report.removed, 2);
         assert!(report.errors.is_empty(), "{:?}", report.errors);
@@ -474,7 +552,7 @@ mod tests {
             Duration::ZERO,
         );
         let today = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
-        let report = purge_expired_logs(Some(&data), None, today, 14);
+        let report = purge_expired_logs(Some(&data), None, today, today, 14);
         assert_eq!(report.removed, 0);
         assert!(data.join("logs/svc/2026-09-01.log").exists());
         let _ = fs::remove_dir_all(&root);
@@ -489,7 +567,7 @@ mod tests {
         write_file(&path, "clock skew", OLD);
         set_mtime(&path, SystemTime::now() + Duration::from_secs(3600));
         let today = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
-        let report = purge_expired_logs(Some(&data), None, today, 14);
+        let report = purge_expired_logs(Some(&data), None, today, today, 14);
         assert_eq!(report.removed, 0);
         assert!(path.exists());
         let _ = fs::remove_dir_all(&root);
@@ -504,14 +582,14 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
 
         // 0 = 关闭:目录存在且有可删文件也不动
-        let report = purge_expired_logs(Some(&data), None, today, 0);
+        let report = purge_expired_logs(Some(&data), None, today, today, 0);
         assert_eq!(report, PurgeReport::default());
         assert!(expired.exists());
 
         // 目录不存在:静默跳过,无错误
         let missing_data = root.join("missing-data");
         let missing_logs = root.join("missing-logs");
-        let report = purge_expired_logs(Some(&missing_data), Some(&missing_logs), today, 14);
+        let report = purge_expired_logs(Some(&missing_data), Some(&missing_logs), today, today, 14);
         assert_eq!(report, PurgeReport::default());
 
         let _ = fs::remove_dir_all(&root);
@@ -525,7 +603,7 @@ mod tests {
         let expired = data.join("logs/svc/2026-01-01.log");
         write_file(&expired, "old", OLD);
         let today = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
-        let report = purge_expired_logs(Some(&data), None, today, u32::MAX);
+        let report = purge_expired_logs(Some(&data), None, today, today, u32::MAX);
         assert_eq!(report.removed, 0);
         assert_eq!(report.errors.len(), 1);
         assert!(expired.exists());
@@ -551,7 +629,7 @@ mod tests {
         .unwrap();
 
         let today = NaiveDate::from_ymd_opt(2026, 12, 22).unwrap();
-        let report = purge_expired_logs(Some(&data), None, today, 14);
+        let report = purge_expired_logs(Some(&data), None, today, today, 14);
 
         assert_eq!(report.removed, 0);
         assert!(report.errors.is_empty(), "{:?}", report.errors);

@@ -121,8 +121,8 @@ pub async fn serve_with_shutdown(
     listener: TcpListener,
     shutdown: CancellationToken,
 ) -> anyhow::Result<()> {
-    // 启动期可见的 [daemon] 配置告警:Config::validate 早于 tracing 初始化,
-    // 启动路径的告警会丢,这里在日志就绪后补发(reload 路径由 validate 自行记录)
+    // [daemon] 配置告警:统一在此记录(启动路径唯一入口;reload 路径由
+    // routes_service::reload 记录;不放 Config::validate,避免重读配置刷屏)
     for w in config::daemon_auth_warnings(&cfg.daemon) {
         tracing::warn!("[warden] {w}");
     }

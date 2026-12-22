@@ -342,7 +342,7 @@ pub struct LogHub {
 - **历史快照**:`snapshot(tail_n)` 从 VecDeque 取最近 N 行(供 `GET /logs?tail=N`)。
 - **实时流**:`subscribe()` 返回 broadcast Receiver(供 `GET /logs/stream` 的 SSE 推送)。
 - **文件落盘**:每行同步 append 到 `data_dir/logs/<name>/<YYYY-MM-DD>.log`(tracing-appender daily 风格)。Phase 1 落盘可选(`log_dir` 非空才写)。
-- **保留清理**:`[daemon] log_retention_days > 0` 时启动即清一轮、此后每 6 小时按文件名日期删除过期轮转日志(`src/retention.rs`);仅匹配上述服务日志与 `<log_dir>/{warden,proxy-access}.log.<日期>`,未带日期/命名不符的文件不动,最近 24h 修改过的跳过。
+- **保留清理**:`[daemon] log_retention_days > 0` 时启动即清一轮、此后每 6 小时按文件名日期删除过期轮转日志(`src/retention.rs`);仅匹配上述服务日志与 `<log_dir>/{warden,proxy-access}.log.<日期>`,未带日期/命名不符/非严格 `YYYY-MM-DD` 的文件不动,最近 24h 修改过的跳过。服务日志文件名是本地日期、warden/proxy 滚动日志文件名是 UTC 日期(tracing-appender),两个截止日分别按本地/UTC 日历日计算。
 
 ## 8. HTTP API
 
